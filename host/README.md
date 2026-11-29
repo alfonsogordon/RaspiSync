@@ -1,0 +1,2 @@
+# Host development
+Latest recovered installer: legacy/hostpi_v21_onepaste.py (25 Nov 2026). It patches v1.9 or v2.0 and requires smc_protocol_base.py. Actual deployed version remains unverified. Adds live Skiff volume feedback, pitchwheel fader indicators, preset 1 channel mapping, LED discovery and rollback. Do not run as a fresh install. Recover base router and protocol library before deployment. Earlier v0.9 bundle contained hostpi_v09.py, install_v09.sh and led_profile.json. Diagnostics included hostpi_read_skiff_levels.py and smc_preset1_led_trial.py.
