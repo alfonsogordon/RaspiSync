@@ -1,0 +1,23 @@
+{
+  "description": "Read directly from SMC Preset 1",
+  "notes": {
+    "mute1": 48,
+    "solo1": 49,
+    "select1": 51,
+    "mute2": 52,
+    "solo2": 53,
+    "select2": 55,
+    "mute3": 56,
+    "solo3": 57,
+    "select3": 59,
+    "mute4": 60,
+    "solo4": 61,
+    "select4": 63,
+    "mute5": 64,
+    "solo5": 65,
+    "select5": 67,
+    "mute6": 68,
+    "solo6": 69,
+    "select6": 71
+  }
+}

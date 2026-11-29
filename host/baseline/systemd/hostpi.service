@@ -1,0 +1,22 @@
+[Unit]
+Description=HostPi Skiff USB MIDI Router and M32 Navigation
+After=sound.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Environment=HOSTPI_KB_CHANNEL=16
+Environment=HOSTPI_REMOTE_CHANNEL=15
+Environment=HOSTPI_MASTER_ENABLE=1
+Environment=HOSTPI_MUTES_ENABLE=1
+Environment=HOSTPI_NAV_ENABLE=1
+Environment=HOSTPI_TRANSPORT_ENABLE=0
+Environment=HOSTPI_EXTRA_MUTES_ENABLE=0
+Environment=HOSTPI_VERBOSE=0
+ExecStart=/usr/bin/python3 -u /opt/hostpi/hostpi.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
