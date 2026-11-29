@@ -9,7 +9,7 @@ Standalone Raspberry Pi MIDI host, router, controller mapper and clock/sync hub.
 - Raspberry Pi Pico: proposed dedicated analogue clock timing.
 - Existing FM-1 running Skiff (USB name Felucca), SMC-Mixer, NI Komplete Kontrol M32.
 - Incoming second FM-1 and believed SMK-37 Pro Elite; exact model, firmware and delivery status to confirm.
-- Display already available; exact model/pinout to confirm.
+- Display: 1.28-inch round GC9A01 IPS, 240x240 SPI; actual board pinout to confirm.
 - Short-shaft EC11 encoder, two 3.5 mm sockets (stereo wired mono if suitable), resistor assortment and breadboard were discussed for purchase; exact order contents not verified.
 - Custom enclosure to be printed. Check powered USB hub requirements for five devices.
 - External gear includes LM Drum (existing master clock), Crave, Wirehead Basilisk and Freq FM.
@@ -31,7 +31,7 @@ Future: two independently identified FM-1s, mixer banks/splits/custom routing, s
 Independent operation without instruments or UI. Internal master clock, external follower, repeater, jitter regeneration, MIDI/analogue conversion both ways, divider/multiplier, transport start/stop/continue, tap tempo, clock monitoring. MIDI clock 24 PPQN; configurable analogue PPQN, pulse width/polarity; per-destination enable and timing offset, optional continuous clock, source loss/fallback and auto-switch policies, loop prevention, Song Position Pointer where supported. Pico handles precise analogue timing; Pi handles USB MIDI. Pi-Pico link (UART proposed) and electrical design not final. LM Drum can remain master or RaspiSync can take over.
 
 ## Part 3 — Control
-Offline password-protected Wi-Fi AP (proposed SSID RaspiSync, IP 192.168.4.1), mobile-friendly web app for device discovery/nicknames, routing, MIDI learn, mappings, tempo, transport, clock source/destinations, monitor, profiles, backup/restore and diagnostics. Physical display shows BPM, source, transport, device status and selected track; clickable encoder adjusts tempo and menus. Persistent settings; operation continues without phone. JSON profile import/export; local configuration separate from software updates. Final enclosure and reliability testing.
+Offline password-protected Wi-Fi AP (proposed SSID RaspiSync, IP 192.168.4.1), mobile-friendly web app for device discovery/nicknames, routing, MIDI learn, mappings, tempo, transport, clock source/destinations, monitor, profiles, backup/restore and diagnostics. Physical main screen: large BPM only on black, beat-synchronised inward edge glow while running; configurable glow colour/intensity. Rotate adjusts internal BPM, press enters menu/selects, hold returns home. Web emulator shares navigation and display logic. Persistent settings; operation continues without phone. JSON profile import/export; local configuration separate from software updates. Final enclosure and reliability testing.
 
 ## Development and release workflow
 One repository, three modules host/, sync/, control/; hardware/, docs/, scripts/, tests/. Main stable; dev and short-lived feature branches proposed. Host and Sync can progress independently; define shared interfaces early. Control integrates both. GitHub Actions tests and Pico build planned. Use issues/milestones for three parts. Keep master file updated.
@@ -42,5 +42,15 @@ First export actual Pi source and service configuration, inspect for credentials
 3. Build universal mapping/device engine; test second FM-1 and SMK-37.
 4. Develop independent sync engine and verify hardware.
 5. Integrate AP/web app/display/encoder and profiles; test complete system.
+## Next session — master checklist
+- [ ] Export Pi files, verify installed version, commit baseline, establish backup/rollback updates.
+- [ ] SMC: fader mismatch LEDs, live volume feedback, soft takeover, mute/solo/select LEDs, transport and pattern switching via arrows.
+- [ ] SMC knobs 1–6: track FX normally, Shift layer per-track bipolar DJ filters. Fader 7: master LPF normally, HPF with Shift; fader 8 master volume. Independent soft takeover across layers.
+- [ ] M32: verify keyboard routing and transport. Encoder tilt up/down navigates FM-1 menu items, left/right changes pages, rotation edits selected value, centre press selects/confirms (proposed).
+- [ ] M32 eight knobs follow selected FM-1 synth track. Proposed defaults: cutoff, resonance, attack, decay, sustain, release, LFO rate, LFO depth. Avoid parameter jumps; optional additional banks.
+- [ ] Verify Skiff remote navigation/filter/synth commands and controller Shift/HID events before implementation.
+- [ ] Only after mixer and keyboard work: offline AP web app, device list, MIDI monitor/learn, configurable assignments including Shift layers, persistent profiles.
+- [ ] Circular display emulator with virtual encoder, minimal BPM screen and configurable beat glow; physical wiring and Pico sync later.
+
 ## Historical context
 Earlier FM-1 firmware experiments included Sloop/BT (crash), Optimist/SMC (flash failure), RemoteFM1 v0.3.6 (BT MIDI), ChoralRootFM1 (drums only); Skiff used for recovery/current integration. GrooveScape firmware ideas (ambient pad, lead arp/latch, bass, drums) are separate from RaspiSync host scope.
