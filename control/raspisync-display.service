@@ -1,0 +1,12 @@
+[Unit]
+Description=RaspiSync circular BPM display
+After=hostpi.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/raspisync-display/display.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
