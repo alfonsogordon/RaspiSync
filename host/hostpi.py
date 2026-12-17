@@ -990,6 +990,7 @@ class LiveControl:
     def report_route(self, route):
         with self.cv:
             self.route = route
+            display_event('route', route)
 
     def add_output(self, key, port):
         with self.cv:
@@ -1044,6 +1045,7 @@ class LiveControl:
                 if now-last_display >= .5 or last_bpm != self.bpm or displayed_playing != self.running:
                     display_event('bpm', self.bpm)
                     display_event('playing', self.running)
+                    display_event('route', self.route)
                     last_display = now
                     displayed_playing = self.running
                 interval = 60.0 / (self.bpm * 24)
@@ -1148,7 +1150,7 @@ def connect_and_run(control):
     hid = None
     last_scan = -10
     discovered = {}
-    log('RaspiSync v2.28 | shared transport and master clock display')
+    log('RaspiSync v2.29 | destination-aware display themes')
     specs = {
         'fm': ('Felucca MIDI', False),
         'fm_in': ('Felucca MIDI', True),
