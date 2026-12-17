@@ -248,10 +248,11 @@ def idle_bpm_overlay(label):
     d.text((120,28),label,font=IDLE_BPM_FONT,anchor='mm',fill=(32,105,55))
     return ImageChops.multiply(im,SCAN_MASK)
 
-# Black retains the original green CRT. White uses an icy blue display.
-# Reuse cached glow/face imagery and recolour it via fast Pillow lookup tables.
-ICE_RED = [round(v*.70) for v in range(256)]
-ICE_GREEN = [round(v*.88) for v in range(256)]
+# Skiff retains green phosphor; Shrub uses saturated electric blue.
+# Reuse cached glow/face imagery with efficient lookup tables.
+THEME_FADE_SECONDS = .8
+ICE_RED = [round(v*.14) for v in range(256)]
+ICE_GREEN = [round(v*.56) for v in range(256)]
 ICE_BLUE = list(range(256))
 def ice(image):
     g = image.getchannel('G')
@@ -263,25 +264,65 @@ def ice_digits(label, level):
     font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf', 80)
     draw = ImageDraw.Draw(mask)
     draw.text((120,120),label,font=font,anchor='mm',fill=255,stroke_width=0)
-    image = Image.new('RGB',(240,240),(0,2,6))
-    for layer, colour in ((mask.filter(ImageFilter.GaussianBlur(8)), (12,52,120)),
-                          (mask.filter(ImageFilter.GaussianBlur(2)), (60,140,255)),
-                          (mask, (200,234,255))):
+    image = Image.new('RGB',(240,240),(0,1,8))
+    for layer, colour in ((mask.filter(ImageFilter.GaussianBlur(9)), (8,60,255)),
+                          (mask.filter(ImageFilter.GaussianBlur(3)), (20,110,255)),
+                          (mask, (88,190,255))):
         image.paste(tuple(round(c*level/31) for c in colour),(0,0),layer)
     return image
 
-def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,route=None):
+@lru_cache(maxsize=32)
+def shrub_wave(frame):
+    # Original, stylised wavetable traces underneath the BPM readout.
+    # A small animation cache keeps the Pi's CPU load low.
+    phase = (frame % 24) * math.tau / 24
+    lines = Image.new('RGB',(240,240))
+    draw = ImageDraw.Draw(lines)
+    for row in range(5):
+        points=[]
+        for x in range(52,189,2):
+            u=(x-52)/136
+            envelope=math.sin(math.pi*u)**.65
+            y=170+row*6 + envelope*(7*math.sin(u*math.tau*2+phase+row*.45)
+                                    + 3*math.sin(u*math.tau*4-phase*.5))
+            points.append((x,int(y)))
+        draw.line(points,fill=(4,35+row*9,100+row*25),width=1)
+    return ImageChops.add(lines, lines.filter(ImageFilter.GaussianBlur(2)))
+
+@lru_cache(maxsize=192)
+def shrub_ring(step, accent):
+    return ice(ring_frame(step,accent))
+
+def theme_fade(current,route,dt):
+    target = 1.0 if route=='white' else 0.0
+    step = max(0,dt)/THEME_FADE_SECONDS
+    return min(target,current+step) if current<target else max(target,current-step)
+
+def themed_face(face, theme):
+    if theme <= 0:
+        return face
+    blue = ice(face)
+    return blue if theme >= 1 else Image.blend(face,blue,theme)
+
+def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,route=None,theme_mix=None):
     global face_event,face_next,face_until,big_message,big_start
     mix=float(playing) if mix is None else mix
     label=str(round(bpm)) if bpm is not None else '--'
     flicker=.018*math.sin(t*math.tau*7)+.035*math.sin(t*math.tau*1.3)**16
     level=round(31*(.47+.43*mix-flicker))
     level=max(0,min(31,level))
-    im=ice_digits(label,level) if route=='white' else retro_frame(label,level)
+    theme=float(route=='white') if theme_mix is None else max(0,min(1,theme_mix))
     duration=.95 if accent else .75
-    if playing and phase<duration:
-        ring=ring_frame(min(95,int(phase/duration*95)),accent)
-        im=ImageChops.add(im,ice(ring) if route=='white' else ring)
+    step=min(95,max(0,int(phase/duration*95))) if playing and phase<duration else None
+    if theme<1:
+        green=retro_frame(label,level)
+        if step is not None:
+            green=ImageChops.add(green,ring_frame(step,accent))
+    if theme>0:
+        blue=ImageChops.add(ice_digits(label,level),shrub_wave(int(t*12)%24))
+        if step is not None:
+            blue=ImageChops.add(blue,shrub_ring(step,accent))
+    im=green if theme<=0 else blue if theme>=1 else Image.blend(green,blue,theme)
     if not playing and idle_age>=5:
         if t>=face_next:
             face_event=face_rng.choice(['grin','twitch','glitch','bored','confused','stare','tear','static','error','signal','collapse','scan','terminal','boot','memory','intrusion','roll','blocks','fragment','internet','coffee','takeover','midi','secrets','update','bigtext','bigtext','bigtext'])
@@ -299,10 +340,10 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
             face=corrupt_face(event,int(t*12)%8)
         if event=='bigtext':
             face=ImageChops.lighter(big_text_frame(big_message,min(len(big_message),int((t-big_start)/.095)),int(t*2)%2==0),idle_bpm_overlay(label))
-            return ice(face) if route=='white' else face
+            return themed_face(face,theme)
         face=ImageChops.lighter(face,data_background(int(t*32)%768))
         face=ImageChops.lighter(face,idle_bpm_overlay(label))
-        return Image.blend(im,ice(face) if route=='white' else face,min(1,(idle_age-5)/.65))
+        return Image.blend(im,themed_face(face,theme),min(1,(idle_age-5)/.65))
     return im
 
 for accent_flag in (False,True):
@@ -362,6 +403,7 @@ try:
     nebula_image = Image.new('RGB',(240,240))
     idle_start = time.monotonic()
     blend = 0.0
+    theme_position = 0.0
     last_frame = idle_start
     last_playing = idle_start
     while True:
@@ -407,11 +449,13 @@ try:
         last_frame = now
         blend = min(1,blend+dt/.35) if playing else max(0,blend-dt/.35)
         mix = blend*blend*(3-2*blend)
+        theme_position=theme_fade(theme_position,route,dt)
+        theme_mix=theme_position*theme_position*(3-2*theme_position)
         if playing: last_playing=now
         idle_frame = now-idle_start
-        state = (bpm, route, playing, accent, round(mix*31), int(idle_frame*120), min(95,int(max(0,phase)/(.95 if accent else .75)*95)) if playing else -1)
+        state = (bpm, route, round(theme_mix*60), playing, accent, round(mix*31), int(idle_frame*120), min(95,int(max(0,phase)/(.95 if accent else .75)*95)) if playing else -1)
         if state != previous:
-            im = render(bpm, idle_frame, playing, max(0,phase), accent, mix, now-last_playing,route)
+            im = render(bpm, idle_frame, playing, max(0,phase), accent, mix, now-last_playing,route,theme_mix)
             show(im)
             previous = state
         else:
