@@ -1,4 +1,4 @@
-import time, math, socket, json, colorsys
+import time, math, socket, json, colorsys, os
 import numpy as np
 import spidev
 from gpiozero import OutputDevice
@@ -248,61 +248,97 @@ def idle_bpm_overlay(label):
     d.text((120,28),label,font=IDLE_BPM_FONT,anchor='mm',fill=(32,105,55))
     return ImageChops.multiply(im,SCAN_MASK)
 
-# Skiff retains green phosphor; Shrub uses saturated electric blue.
-# Reuse cached glow/face imagery with efficient lookup tables.
+# Original RaspiSync artwork, inspired only by the firmware palettes:
+# Skiff default: neutral graphite/white + six track colours.
+# Shrub: graphite, lime/yellow oscillator traces and cyan controls.
+# The untouched original green CRT remains in control/tests/gc9a01_live_crt_v13_idle_bpm.py.
+LEGACY_CRT = os.getenv('RASPISYNC_DISPLAY_THEME','firmware') == 'green-crt'
 THEME_FADE_SECONDS = .8
-ICE_RED = [round(v*.14) for v in range(256)]
-ICE_GREEN = [round(v*.56) for v in range(256)]
-ICE_BLUE = list(range(256))
-def ice(image):
-    g = image.getchannel('G')
-    return Image.merge('RGB', (g.point(ICE_RED), g.point(ICE_GREEN), g.point(ICE_BLUE)))
+SKIFF_TRACKS=((255,90,54),(34,195,180),(255,191,0),
+              (149,128,255),(255,111,174),(163,230,53))
+ANGLE=(np.arctan2(Y,X)+math.pi*2+math.pi/2)%(math.tau)
+SECTOR=np.floor(ANGLE/(math.tau/6)).astype(np.intp)
+SEG_POS=(ANGLE%(math.tau/6))/(math.tau/6)
+SEG_MASK=np.clip(np.minimum(SEG_POS,1-SEG_POS)*22,0,1)
+SKIFF_RGB=np.asarray(SKIFF_TRACKS,dtype=np.float32)[SECTOR]
+SHRUB_LIME=(166,238,66)
+SHRUB_CYAN=(30,183,245)
 
 @lru_cache(maxsize=96)
-def ice_digits(label, level):
-    mask = Image.new('L', (240,240))
-    font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf', 80)
-    draw = ImageDraw.Draw(mask)
-    draw.text((120,120),label,font=font,anchor='mm',fill=255,stroke_width=0)
-    image = Image.new('RGB',(240,240),(0,1,8))
-    for layer, colour in ((mask.filter(ImageFilter.GaussianBlur(9)), (8,60,255)),
-                          (mask.filter(ImageFilter.GaussianBlur(3)), (20,110,255)),
-                          (mask, (88,190,255))):
+def firmware_digits(label,level,shrub):
+    mask=Image.new('L',(240,240))
+    font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',82)
+    draw=ImageDraw.Draw(mask)
+    draw.text((120,113 if shrub else 120),label,font=font,anchor='mm',fill=255)
+    image=Image.new('RGB',(240,240),(8,12,13) if shrub else (12,12,12))
+    if shrub:
+        layers=((mask.filter(ImageFilter.GaussianBlur(8)),(24,88,5)),
+                (mask.filter(ImageFilter.GaussianBlur(2)),(87,171,32)),
+                (mask,(193,248,119)))
+    else:
+        layers=((mask.filter(ImageFilter.GaussianBlur(5)),(58,58,58)),
+                (mask,(255,255,255)))
+    for layer, colour in layers:
         image.paste(tuple(round(c*level/31) for c in colour),(0,0),layer)
     return image
 
 @lru_cache(maxsize=32)
 def shrub_wave(frame):
-    # Original, stylised wavetable traces underneath the BPM readout.
-    # A small animation cache keeps the Pi's CPU load low.
-    phase = (frame % 24) * math.tau / 24
-    lines = Image.new('RGB',(240,240))
-    draw = ImageDraw.Draw(lines)
+    # Original animated oscillator traces; not an imitation of Shrub's panel.
+    phase=(frame%24)*math.tau/24
+    lines=Image.new('RGB',(240,240))
+    draw=ImageDraw.Draw(lines)
     for row in range(5):
         points=[]
-        for x in range(52,189,2):
-            u=(x-52)/136
+        for x in range(48,193,2):
+            u=(x-48)/144
             envelope=math.sin(math.pi*u)**.65
-            y=170+row*6 + envelope*(7*math.sin(u*math.tau*2+phase+row*.45)
-                                    + 3*math.sin(u*math.tau*4-phase*.5))
+            y=165+row*7+envelope*(8*math.sin(u*math.tau*2+phase+row*.45)
+                                  + 3*math.sin(u*math.tau*4-phase*.5))
             points.append((x,int(y)))
-        draw.line(points,fill=(4,35+row*9,100+row*25),width=1)
-    return ImageChops.add(lines, lines.filter(ImageFilter.GaussianBlur(2)))
+        colour=(225,246,62) if row==4 else (46+row*15,97+row*24,18+row*6)
+        draw.line(points,fill=colour,width=2 if row==4 else 1)
+    return ImageChops.add(lines,lines.filter(ImageFilter.GaussianBlur(2)))
 
-@lru_cache(maxsize=192)
-def shrub_ring(step, accent):
-    return ice(ring_frame(step,accent))
+@lru_cache(maxsize=128)
+def skiff_ring(step,accent):
+    p=step/95
+    pulse=(1-p)**1.4
+    g=(np.exp(-((R-.955)/.048)**2)*(.23+.66*pulse)
+       + np.exp(-((R-.955)/.17)**2)*(.16 if accent else .10)*pulse)*SEG_MASK
+    return Image.fromarray(np.clip(SKIFF_RGB*g[:,:,None],0,255).astype(np.uint8))
+
+@lru_cache(maxsize=128)
+def shrub_ring(step,accent):
+    pulse=(1-step/95)**1.4
+    g=np.exp(-((R-.96)/.05)**2)*(.16+.60*pulse)
+    glow=np.exp(-((R-.96)/.16)**2)*(.34 if accent else .22)*pulse
+    colour=np.asarray(SHRUB_LIME if accent else SHRUB_CYAN,dtype=np.float32)
+    return Image.fromarray(np.clip((g+glow)[:,:,None]*colour,0,255).astype(np.uint8))
+
+@lru_cache(maxsize=128)
+def tint_face_lut(shrub):
+    # Map original green CRT luminance to the new idle colours.
+    colour=SHRUB_LIME if shrub else (225,225,225)
+    return tuple([round(v*c/255) for v in range(256)] for c in colour)
+
+def tint_face(face,shrub):
+    g=face.getchannel('G')
+    return Image.merge('RGB',tuple(g.point(lut) for lut in tint_face_lut(shrub)))
 
 def theme_fade(current,route,dt):
     target = 1.0 if route=='white' else 0.0
     step = max(0,dt)/THEME_FADE_SECONDS
     return min(target,current+step) if current<target else max(target,current-step)
 
-def themed_face(face, theme):
-    if theme <= 0:
+def themed_face(face,theme):
+    if LEGACY_CRT:
         return face
-    blue = ice(face)
-    return blue if theme >= 1 else Image.blend(face,blue,theme)
+    if theme<=0:
+        return tint_face(face,False)
+    if theme>=1:
+        return tint_face(face,True)
+    return Image.blend(tint_face(face,False),tint_face(face,True),theme)
 
 def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,route=None,theme_mix=None):
     global face_event,face_next,face_until,big_message,big_start
@@ -314,15 +350,18 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
     theme=float(route=='white') if theme_mix is None else max(0,min(1,theme_mix))
     duration=.95 if accent else .75
     step=min(95,max(0,int(phase/duration*95))) if playing and phase<duration else None
-    if theme<1:
-        green=retro_frame(label,level)
+    if LEGACY_CRT:
+        im=retro_frame(label,level)
         if step is not None:
-            green=ImageChops.add(green,ring_frame(step,accent))
-    if theme>0:
-        blue=ImageChops.add(ice_digits(label,level),shrub_wave(int(t*12)%24))
-        if step is not None:
-            blue=ImageChops.add(blue,shrub_ring(step,accent))
-    im=green if theme<=0 else blue if theme>=1 else Image.blend(green,blue,theme)
+            im=ImageChops.add(im,ring_frame(step,accent))
+    else:
+        ring_step=95 if step is None else step
+        if theme<1:
+            skiff=ImageChops.add(firmware_digits(label,level,False),skiff_ring(ring_step,accent))
+        if theme>0:
+            shrub=ImageChops.add(firmware_digits(label,level,True),shrub_wave(int(t*12)%24))
+            shrub=ImageChops.add(shrub,shrub_ring(ring_step,accent))
+        im=skiff if theme<=0 else shrub if theme>=1 else Image.blend(skiff,shrub,theme)
     if not playing and idle_age>=5:
         if t>=face_next:
             face_event=face_rng.choice(['grin','twitch','glitch','bored','confused','stare','tear','static','error','signal','collapse','scan','terminal','boot','memory','intrusion','roll','blocks','fragment','internet','coffee','takeover','midi','secrets','update','bigtext','bigtext','bigtext'])
@@ -346,9 +385,10 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
         return Image.blend(im,themed_face(face,theme),min(1,(idle_age-5)/.65))
     return im
 
-for accent_flag in (False,True):
-    for step in range(96):
-        ring_frame(step,accent_flag)
+if LEGACY_CRT:
+    for accent_flag in (False,True):
+        for step in range(96):
+            ring_frame(step,accent_flag)
 
 try:
     rst.on()
