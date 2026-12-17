@@ -417,9 +417,11 @@ class Bridge:
         self.led('stop', self.transport_playing is False, force)
 
     def from_skiff(self, msg):
-        if msg.type in ('clock', 'start', 'continue', 'stop'):
+        # The Pi's master clock owns display/transport when running LiveControl.
+        managed = getattr(self, 'master_transport', False)
+        if not managed and msg.type in ('clock', 'start', 'continue', 'stop'):
             display_event(msg.type, time.monotonic())
-        if msg.type == 'sysex':
+        if not managed and msg.type == 'sysex':
             d = tuple(msg.data)
             if d[:6] == SKIFF_PREFIX + (2,1,0) and len(d) >= 8:
                 display_event('bpm', (d[6] | d[7]<<7)-8192)
@@ -444,10 +446,10 @@ class Bridge:
                     log('Skiff selected track confirmed:', actual + 1)
             return
         # Only trust actual received real-time transport events. Skiff may not emit them.
-        if msg.type in ('start', 'continue'):
+        if not managed and msg.type in ('start', 'continue'):
             self.transport_playing = True
             self.sync_leds()
-        elif msg.type == 'stop':
+        elif not managed and msg.type == 'stop':
             self.transport_playing = False
             self.sync_leds()
         if not ACTIVITY_ENABLED or msg.type not in ('note_on', 'note_off'):
@@ -892,6 +894,8 @@ class LiveControl:
         self.route = None
         self.bpm = 120
         self.running = False
+        self.last_transport_change = float('-inf')
+        self.black_playing = None
         self.outputs = {}
         self.active = {}
         self.closed = False
@@ -921,10 +925,60 @@ class LiveControl:
         with self.cv:
             if data.get('running') is True and not self.outputs:
                 raise ValueError('Connect an FM-1 first')
+            if 'running' in data:
+                self.transport_locked(data['running'], 'web')
             for key, value in data.items():
-                setattr(self, key, value)
+                if key != 'running':
+                    setattr(self, key, value)
             self.cv.notify_all()
             return self.snapshot_locked()
+
+    def transport_locked(self, running, source):
+        if running == self.running or (running and not self.outputs):
+            return False
+        self.running = running
+        self.last_transport_change = time.monotonic()
+        log('Master transport:', 'START' if running else 'STOP', 'from', source)
+        self.cv.notify_all()
+        return True
+
+    def transport_message(self, source, msg):
+        """Consume realtime transport and SMC transport controls globally."""
+        if msg.type in ('start', 'continue', 'stop'):
+            running = msg.type != 'stop'
+            with self.cv:
+                # A device may echo the host's command. An identical command
+                # is idempotent; discard contradictory echoes during settling.
+                if source in ('fm_in', 'shrub_in'):
+                    if running == self.running or time.monotonic()-self.last_transport_change < .30:
+                        return True
+                self.transport_locked(running, source)
+            return True
+        if msg.type in ('clock', 'songpos'):
+            return True  # Pi is clock master; never forward another clock.
+        if (source == 'smc' and TRANSPORT_ENABLED and MIXER_ENABLED and
+                msg.type == 'control_change' and msg.channel == 0 and msg.control in (52, 53)):
+            if msg.value >= 64:
+                with self.cv:
+                    self.transport_locked(msg.control == 52, 'SMC')
+            return True
+        return False
+
+    def observe_black(self, playing):
+        # Skiff reports its real playback state in editor command 76. Use an
+        # observed edge, not a static mismatch (which might be a delayed reply).
+        with self.cv:
+            previous = self.black_playing
+            self.black_playing = playing
+            if previous is None or previous == playing:
+                return
+            if time.monotonic()-self.last_transport_change < 1.25:
+                return
+            self.transport_locked(playing, 'Skiff play status')
+
+    def reset_black(self):
+        with self.cv:
+            self.black_playing = None
 
     def select_route(self, black, white):
         with self.cv:
@@ -949,8 +1003,8 @@ class LiveControl:
             if port is not None:
                 self.send_rt(port, 'stop')
             self.outputs.pop(key, None)
-            if not self.active:
-                self.running = False
+            if self.running and not self.active and not self.outputs:
+                self.transport_locked(False, 'USB disconnect')
             self.cv.notify_all()
 
     @staticmethod
@@ -963,44 +1017,66 @@ class LiveControl:
 
     def clock_loop(self):
         deadline = None
-        last_bpm = self.bpm
+        last_bpm = None
+        last_display = float('-inf')
+        displayed_playing = None
+        was_running = False
         with self.cv:
             while not self.closed:
-                if not self.running:
+                now = time.monotonic()
+                if self.running and not was_running:
+                    # Start both devices on the same host beat, including a
+                    # device that requested Start. Never forward incoming ticks.
+                    self.active = {k:p for k,p in self.outputs.items() if self.send_rt(p, 'start')}
+                    if not self.active:
+                        self.transport_locked(False, 'no clock destinations')
+                    else:
+                        deadline = now
+                        display_event('start', now)
+                if not self.running and was_running:
                     for port in self.active.values():
                         self.send_rt(port, 'stop')
                     self.active.clear()
-                    deadline = None
-                    self.cv.wait()
-                    continue
-                now = time.monotonic()
+                    display_event('stop', now)
+                was_running = self.running
+                # The screen consumes the exact existing two-element UDP protocol.
+                # Refresh even at idle so its 4-second state timeout never fires.
+                if now-last_display >= .5 or last_bpm != self.bpm or displayed_playing != self.running:
+                    display_event('bpm', self.bpm)
+                    display_event('playing', self.running)
+                    last_display = now
+                    displayed_playing = self.running
                 interval = 60.0 / (self.bpm * 24)
                 if deadline is None:
-                    # Both devices start together. Hot-plugged devices join on next Start.
-                    self.active = {k:p for k,p in self.outputs.items() if self.send_rt(p, 'start')}
-                    if not self.active:
-                        self.running = False
-                        continue
                     deadline = now
-                    last_bpm = self.bpm
-                elif last_bpm != self.bpm:
+                elif last_bpm is not None and last_bpm != self.bpm:
                     deadline = now + interval
-                    last_bpm = self.bpm
+                last_bpm = self.bpm
+                if not self.outputs:
+                    deadline = None
+                    self.cv.wait(.5)
+                    continue
                 if now < deadline:
-                    self.cv.wait(deadline-now)
+                    self.cv.wait(min(deadline-now, .5))
                     continue
-                for key, port in list(self.active.items()):
-                    if not self.send_rt(port, 'clock'):
-                        self.active.pop(key)
-                if not self.active:
-                    self.running = False
-                    continue
+                # Standard MIDI clock also runs while stopped, allowing local
+                # Play requests on externally synced devices and idle tempo lock.
+                destinations = self.active if self.running else self.outputs
+                for key, port in list(destinations.items()):
+                    if not self.send_rt(port, 'clock') and self.running:
+                        self.active.pop(key, None)
+                if self.running:
+                    if self.active:
+                        display_event('clock', time.monotonic())
+                    else:
+                        self.transport_locked(False, 'clock destinations lost')
                 deadline += interval
                 if deadline <= now:
                     deadline = now + interval  # never burst overdue ticks
             for port in self.active.values():
                 self.send_rt(port, 'stop')
             self.active.clear()
+            display_event('stop', time.monotonic())
 
     def start_web(self):
         control = self
@@ -1072,11 +1148,12 @@ def connect_and_run(control):
     hid = None
     last_scan = -10
     discovered = {}
-    log('RaspiSync v2.27 | dual FM-1 web control and USB clock')
+    log('RaspiSync v2.28 | shared transport and master clock display')
     specs = {
         'fm': ('Felucca MIDI', False),
         'fm_in': ('Felucca MIDI', True),
         'shrub': ('M-VAVE FM-1', False),
+        'shrub_in': ('M-VAVE FM-1', True),
         'kb': ('KOMPLETE KONTROL M32', True),
         'smc': ('SINCO SMC-Mixer-Master', True),
         'smc_out': ('SINCO SMC-Mixer-Master', False),
@@ -1092,6 +1169,8 @@ def connect_and_run(control):
             shrub = None
         if key == 'fm':
             control.remove_output('black')
+        if key == 'fm_in':
+            control.reset_black()
         if key in ('fm', 'fm_in') and bridge and route == 'black':
             try:
                 bridge.release_keyboard_notes()
@@ -1164,6 +1243,7 @@ def connect_and_run(control):
                                 log('USB open retry:', key, exc)
                 if bridge is None and 'fm' in ports and 'fm_in' in ports:
                     bridge = Bridge(ports['fm'][1], None)
+                    bridge.master_transport = True
                     bridge.pickup_done = [False]*6
                     bridge.last_snapshot_query = -10
                     log('FM-1 routing ready; requesting live levels')
@@ -1195,7 +1275,7 @@ def connect_and_run(control):
                 route = next_route
                 control.report_route(route)
                 log('Keyboard destination:', route or 'none')
-            for key in ('kb', 'smc', 'fm_in'):
+            for key in ('kb', 'smc', 'fm_in', 'shrub_in'):
                 if key not in ports:
                     continue
                 try:
@@ -1205,6 +1285,14 @@ def connect_and_run(control):
                     continue
                 for msg in messages:
                     try:
+                        if control.transport_message(key, msg):
+                            continue
+                        if key == 'shrub_in':
+                            continue  # do not route Shrub notes/CC back into the system
+                        if key == 'fm_in' and msg.type == 'sysex':
+                            d = tuple(msg.data)
+                            if d[:4] == SKIFF_PREFIX + (76,) and len(d) >= 7 and d[4] == 0:
+                                control.observe_black(bool(d[5]))
                         if key == 'kb':
                             if route == 'black' and bridge:
                                 bridge.keyboard(msg)
@@ -1218,6 +1306,11 @@ def connect_and_run(control):
                         break
             if bridge:
                 try:
+                    with control.cv:
+                        playing = control.running
+                    if bridge.transport_playing != playing:
+                        bridge.transport_playing = playing
+                        bridge.sync_leds()
                     bridge.poll_snapshot()
                     bridge.refresh_activity()
                     bridge.save_levels()
