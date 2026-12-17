@@ -254,6 +254,9 @@ def idle_bpm_overlay(label):
 # The untouched original green CRT remains in control/tests/gc9a01_live_crt_v13_idle_bpm.py.
 LEGACY_CRT = os.getenv('RASPISYNC_DISPLAY_THEME','firmware') == 'green-crt'
 THEME_FADE_SECONDS = .8
+FRAME_INTERVAL = 1/40  # SPI transfer sets the physical upper bound
+RING_STEPS = 48
+FPS_LOG = os.getenv('RASPISYNC_DISPLAY_FPS_LOG','1') == '1'
 SKIFF_TRACKS=((255,90,54),(34,195,180),(255,191,0),
               (149,128,255),(255,111,174),(163,230,53))
 ANGLE=(np.arctan2(Y,X)+math.pi*2+math.pi/2)%(math.tau)
@@ -263,21 +266,29 @@ SEG_MASK=np.clip(np.minimum(SEG_POS,1-SEG_POS)*22,0,1)
 SKIFF_RGB=np.asarray(SKIFF_TRACKS,dtype=np.float32)[SECTOR]
 SHRUB_LIME=(166,238,66)
 SHRUB_CYAN=(30,183,245)
+# Precalculate fixed geometry once, rather than evaluating exponentials per beat frame.
+SKIFF_CORE=(np.exp(-((R-.955)/.048)**2)*SEG_MASK).astype(np.float32)
+SKIFF_HALO=(np.exp(-((R-.955)/.17)**2)*SEG_MASK).astype(np.float32)
+SHRUB_CORE=np.exp(-((R-.96)/.05)**2).astype(np.float32)
+SHRUB_HALO=np.exp(-((R-.96)/.16)**2).astype(np.float32)
 
-@lru_cache(maxsize=96)
-def firmware_digits(label,level,shrub):
+FIRMWARE_FONT=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',82)
+
+@lru_cache(maxsize=16)
+def firmware_masks(label,shrub):
     mask=Image.new('L',(240,240))
-    font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',82)
-    draw=ImageDraw.Draw(mask)
-    draw.text((120,113 if shrub else 120),label,font=font,anchor='mm',fill=255)
-    image=Image.new('RGB',(240,240),(8,12,13) if shrub else (12,12,12))
+    ImageDraw.Draw(mask).text((120,113 if shrub else 120),label,font=FIRMWARE_FONT,anchor='mm',fill=255)
     if shrub:
-        layers=((mask.filter(ImageFilter.GaussianBlur(8)),(24,88,5)),
+        return ((mask.filter(ImageFilter.GaussianBlur(8)),(24,88,5)),
                 (mask.filter(ImageFilter.GaussianBlur(2)),(87,171,32)),
                 (mask,(193,248,119)))
-    else:
-        layers=((mask.filter(ImageFilter.GaussianBlur(5)),(58,58,58)),
-                (mask,(255,255,255)))
+    return ((mask.filter(ImageFilter.GaussianBlur(5)),(58,58,58)),
+            (mask,(255,255,255)))
+
+@lru_cache(maxsize=64)
+def firmware_digits(label,level,shrub):
+    image=Image.new('RGB',(240,240),(8,12,13) if shrub else (12,12,12))
+    layers=firmware_masks(label,shrub)
     for layer, colour in layers:
         image.paste(tuple(round(c*level/31) for c in colour),(0,0),layer)
     return image
@@ -300,19 +311,18 @@ def shrub_wave(frame):
         draw.line(points,fill=colour,width=2 if row==4 else 1)
     return ImageChops.add(lines,lines.filter(ImageFilter.GaussianBlur(2)))
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=RING_STEPS*2)
 def skiff_ring(step,accent):
-    p=step/95
+    p=step/(RING_STEPS-1)
     pulse=(1-p)**1.4
-    g=(np.exp(-((R-.955)/.048)**2)*(.23+.66*pulse)
-       + np.exp(-((R-.955)/.17)**2)*(.16 if accent else .10)*pulse)*SEG_MASK
+    g=SKIFF_CORE*(.23+.66*pulse)+SKIFF_HALO*(.16 if accent else .10)*pulse
     return Image.fromarray(np.clip(SKIFF_RGB*g[:,:,None],0,255).astype(np.uint8))
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=RING_STEPS*2)
 def shrub_ring(step,accent):
-    pulse=(1-step/95)**1.4
-    g=np.exp(-((R-.96)/.05)**2)*(.16+.60*pulse)
-    glow=np.exp(-((R-.96)/.16)**2)*(.34 if accent else .22)*pulse
+    pulse=(1-step/(RING_STEPS-1))**1.4
+    g=SHRUB_CORE*(.16+.60*pulse)
+    glow=SHRUB_HALO*(.34 if accent else .22)*pulse
     colour=np.asarray(SHRUB_LIME if accent else SHRUB_CYAN,dtype=np.float32)
     return Image.fromarray(np.clip((g+glow)[:,:,None]*colour,0,255).astype(np.uint8))
 
@@ -355,7 +365,7 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
         if step is not None:
             im=ImageChops.add(im,ring_frame(step,accent))
     else:
-        ring_step=95 if step is None else step
+        ring_step=RING_STEPS-1 if step is None else round(step*(RING_STEPS-1)/95)
         if theme<1:
             skiff=ImageChops.add(firmware_digits(label,level,False),skiff_ring(ring_step,accent))
         if theme>0:
@@ -385,10 +395,19 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
         return Image.blend(im,themed_face(face,theme),min(1,(idle_age-5)/.65))
     return im
 
+# Warm the bounded caches before receiving live clock events. This costs
+# about 33 MB across the two firmware themes, but avoids mid-beat cache misses.
 if LEGACY_CRT:
     for accent_flag in (False,True):
         for step in range(96):
             ring_frame(step,accent_flag)
+else:
+    for accent_flag in (False,True):
+        for step in range(RING_STEPS):
+            skiff_ring(step,accent_flag)
+            shrub_ring(step,accent_flag)
+    for frame in range(24):
+        shrub_wave(frame)
 
 try:
     rst.on()
@@ -446,8 +465,16 @@ try:
     theme_position = 0.0
     last_frame = idle_start
     last_playing = idle_start
+    next_frame = idle_start
+    fps_start = idle_start
+    fps_count = 0
+    fps_playing = False
     while True:
         now = time.monotonic()
+        if now < next_frame:
+            time.sleep(next_frame-now)
+            now=time.monotonic()
+        next_frame=now+FRAME_INTERVAL
         while True:
             try:
                 kind, value = json.loads(sock.recv(1024))
@@ -493,13 +520,29 @@ try:
         theme_mix=theme_position*theme_position*(3-2*theme_position)
         if playing: last_playing=now
         idle_frame = now-idle_start
-        state = (bpm, route, round(theme_mix*60), playing, accent, round(mix*31), int(idle_frame*120), min(95,int(max(0,phase)/(.95 if accent else .75)*95)) if playing else -1)
+        # Compare only visual changes. In particular, never transfer 120
+        # identical frames per second when the display is idle.
+        flicker=.018*math.sin(idle_frame*math.tau*7)+.035*math.sin(idle_frame*math.tau*1.3)**16
+        level=max(0,min(31,round(31*(.47+.43*mix-flicker))))
+        ring_key=min(95,int(max(0,phase)/(.95 if accent else .75)*95)) if playing else 95
+        wave_key=int(idle_frame*12)%24 if theme_mix>0 and not LEGACY_CRT else 0
+        idle_key=int(idle_frame*25) if not playing and now-last_playing>=5 else -1
+        state=(bpm,route,round(theme_mix*60),playing,accent,level,
+               ring_key,wave_key,idle_key)
+        if playing != fps_playing:
+            fps_start=now
+            fps_count=0
+            fps_playing=playing
         if state != previous:
             im = render(bpm, idle_frame, playing, max(0,phase), accent, mix, now-last_playing,route,theme_mix)
             show(im)
             previous = state
-        else:
-            time.sleep(.003)
+            fps_count+=1
+        if now-fps_start>=10:
+            if FPS_LOG and playing:
+                print('Display FPS: %.1f' % (fps_count/(now-fps_start)),flush=True)
+            fps_start=now
+            fps_count=0
 except KeyboardInterrupt:
     show(Image.new('RGB',(240,240)))
 finally:
