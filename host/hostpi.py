@@ -17,6 +17,9 @@ import tempfile
 import select
 import signal
 import time
+import threading
+import secrets
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import mido
 import socket
@@ -799,25 +802,306 @@ class Bridge:
                     log('M32', name, '-> Skiff remote')
 
 
-def connect_and_run():
+
+class ShrubKeyboard:
+    """Standard MIDI keyboard messages only; never send Skiff commands to Shrub."""
+    def __init__(self, port):
+        self.port = port
+        self.held = set()
+        self.sustain = False
+
+    def send(self, msg):
+        if msg.type in ('note_on', 'note_off'):
+            note = msg.note
+            if msg.type == 'note_on' and msg.velocity:
+                if note in self.held:
+                    self.port.send(mido.Message('note_off', channel=0, note=note, velocity=0))
+                self.port.send(msg.copy(channel=0))
+                self.held.add(note)
+            elif note in self.held:
+                self.port.send(msg.copy(channel=0))
+                self.held.discard(note)
+        elif msg.type in ('pitchwheel', 'aftertouch', 'polytouch'):
+            self.port.send(msg.copy(channel=0))
+        elif msg.type == 'control_change' and msg.control in (1, 64):
+            self.port.send(msg.copy(channel=0))
+            if msg.control == 64:
+                self.sustain = msg.value >= 64
+
+    def release(self):
+        try:
+            for note in sorted(self.held):
+                self.port.send(mido.Message('note_off', channel=0, note=note, velocity=0))
+            if self.sustain:
+                self.port.send(mido.Message('control_change', channel=0, control=64, value=0))
+        except (OSError, RuntimeError):
+            pass
+        finally:
+            self.held.clear()
+            self.sustain = False
+
+
+CONTROL_PAGE = """<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RaspiSync Control</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101419;color:#f2f5f9;font:16px system-ui,sans-serif}
+main{max-width:500px;margin:auto;padding:24px}h1{font-size:24px;margin:0 0 6px}p{color:#9ca8b5;margin:0 0 20px}
+section{background:#192129;border:1px solid #303c48;border-radius:18px;padding:20px;margin:18px 0}
+h2{font-size:14px;color:#aab6c3;letter-spacing:1px;text-transform:uppercase;margin:0 0 16px}
+.row{display:flex;gap:10px;align-items:center}button{font:inherit;color:#fff;background:#293542;border:1px solid #435363;border-radius:12px;padding:14px;cursor:pointer;flex:1;min-height:48px}
+button.active{background:#164f62;border-color:#53d1f1}button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #62d9f4}
+#bpm{font-size:58px;font-weight:700;text-align:center;flex:2;min-width:100px;font-variant-numeric:tabular-nums}
+small{display:block;color:#9ca8b5;margin-top:12px}#error{color:#ffb2a8;min-height:22px}.status{color:#7ae0c3}
+</style><main><h1>RaspiSync</h1><p>Temporary encoder &amp; USB MIDI clock</p>
+<section><h2>Keyboard destination</h2><div class="row">
+<button data-target="black">Black / Skiff</button><button data-target="white">White / Shrub</button></div>
+<div class="row" style="margin-top:10px"><button data-target="auto">Auto</button></div>
+<small id="devices">Connecting…</small><small id="route"></small>
+<small>Mixer stays on Black (Skiff).</small></section>
+<section><h2>Master tempo</h2><div class="row"><button id="minus" aria-label="Decrease BPM">−</button><div id="bpm">120</div><button id="plus" aria-label="Increase BPM">+</button></div>
+<small style="text-align:center;margin:0 0 20px">BPM · 24 PPQN USB MIDI</small>
+<div class="row"><button id="start">Start</button><button id="stop">Stop</button></div><small id="clock"></small></section>
+<div id="error" role="status"></div></main>
+<script>
+let state=null, pending=false;
+const el=id=>document.getElementById(id);
+function render(s){state=s;el('bpm').textContent=s.bpm;
+ document.querySelectorAll('[data-target]').forEach(b=>{b.classList.toggle('active',b.dataset.target===s.target);b.disabled=pending;});
+ el('devices').textContent='Black: '+(s.black?'connected':'offline')+' · White: '+(s.white?'connected':'offline');
+ el('route').textContent='Keyboard → '+(s.route||'not connected');
+ el('start').classList.toggle('active',s.running);el('start').disabled=pending||s.running||(!s.black&&!s.white);
+ el('stop').disabled=pending||!s.running;
+ el('minus').disabled=pending||s.bpm<=30;el('plus').disabled=pending||s.bpm>=300;
+ el('clock').textContent=s.running?'Clock running → '+(s.clock_targets.join(' + ')||'starting'):'Clock stopped';
+}
+async function refresh(){if(pending)return;try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('Host unavailable');if(!pending){render(await r.json());el('error').textContent='';}}catch(e){el('error').textContent='HostPi not responding';}}
+async function command(data){if(pending)return;pending=true;try{const r=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-RaspiSync-Token':'__TOKEN__'},body:JSON.stringify(data)});if(!r.ok)throw Error(await r.text());render(await r.json());el('error').textContent='';}catch(e){el('error').textContent=e.message;}finally{pending=false;if(state)render(state);}}
+document.querySelectorAll('[data-target]').forEach(b=>b.onclick=()=>command({target:b.dataset.target}));
+el('minus').onclick=()=>state&&command({bpm:Math.max(30,state.bpm-1)});el('plus').onclick=()=>state&&command({bpm:Math.min(300,state.bpm+1)});
+el('start').onclick=()=>command({running:true});el('stop').onclick=()=>command({running:false});
+refresh();setInterval(refresh,1000);
+</script></html>"""
+
+
+class LiveControl:
+    """Local web control plus a dedicated, monotonic USB MIDI clock worker."""
+    def __init__(self):
+        self.cv = threading.Condition()
+        self.target = 'auto'
+        self.route = None
+        self.bpm = 120
+        self.running = False
+        self.outputs = {}
+        self.active = {}
+        self.closed = False
+        self.token = secrets.token_urlsafe(24)
+        self.worker = threading.Thread(target=self.clock_loop, daemon=True)
+        self.worker.start()
+        self.server = None
+
+    def snapshot_locked(self):
+        return {'target': self.target, 'route': self.route, 'bpm': self.bpm,
+                'running': self.running, 'black': 'black' in self.outputs,
+                'white': 'white' in self.outputs, 'clock_targets': list(self.active)}
+
+    def snapshot(self):
+        with self.cv:
+            return self.snapshot_locked()
+
+    def set_controls(self, data):
+        if not isinstance(data, dict) or not data or set(data)-{'target', 'bpm', 'running'}:
+            raise ValueError('Invalid control request')
+        if 'target' in data and data['target'] not in ('auto', 'black', 'white'):
+            raise ValueError('Invalid keyboard destination')
+        if 'bpm' in data and (type(data['bpm']) is not int or not 30 <= data['bpm'] <= 300):
+            raise ValueError('BPM must be 30–300')
+        if 'running' in data and type(data['running']) is not bool:
+            raise ValueError('Invalid transport state')
+        with self.cv:
+            if data.get('running') is True and not self.outputs:
+                raise ValueError('Connect an FM-1 first')
+            for key, value in data.items():
+                setattr(self, key, value)
+            self.cv.notify_all()
+            return self.snapshot_locked()
+
+    def select_route(self, black, white):
+        with self.cv:
+            target = self.target
+        if target == 'auto':
+            return 'black' if black else 'white' if white else None
+        return target if (black if target == 'black' else white) else None
+
+    def report_route(self, route):
+        with self.cv:
+            self.route = route
+
+    def add_output(self, key, port):
+        with self.cv:
+            self.outputs[key] = port
+            self.cv.notify_all()
+
+    def remove_output(self, key):
+        # Hold the same lock as the clock worker so no sends race with port.close().
+        with self.cv:
+            port = self.active.pop(key, None)
+            if port is not None:
+                self.send_rt(port, 'stop')
+            self.outputs.pop(key, None)
+            if not self.active:
+                self.running = False
+            self.cv.notify_all()
+
+    @staticmethod
+    def send_rt(port, kind):
+        try:
+            port.send(mido.Message(kind))
+            return True
+        except (OSError, RuntimeError):
+            return False
+
+    def clock_loop(self):
+        deadline = None
+        last_bpm = self.bpm
+        with self.cv:
+            while not self.closed:
+                if not self.running:
+                    for port in self.active.values():
+                        self.send_rt(port, 'stop')
+                    self.active.clear()
+                    deadline = None
+                    self.cv.wait()
+                    continue
+                now = time.monotonic()
+                interval = 60.0 / (self.bpm * 24)
+                if deadline is None:
+                    # Both devices start together. Hot-plugged devices join on next Start.
+                    self.active = {k:p for k,p in self.outputs.items() if self.send_rt(p, 'start')}
+                    if not self.active:
+                        self.running = False
+                        continue
+                    deadline = now
+                    last_bpm = self.bpm
+                elif last_bpm != self.bpm:
+                    deadline = now + interval
+                    last_bpm = self.bpm
+                if now < deadline:
+                    self.cv.wait(deadline-now)
+                    continue
+                for key, port in list(self.active.items()):
+                    if not self.send_rt(port, 'clock'):
+                        self.active.pop(key)
+                if not self.active:
+                    self.running = False
+                    continue
+                deadline += interval
+                if deadline <= now:
+                    deadline = now + interval  # never burst overdue ticks
+            for port in self.active.values():
+                self.send_rt(port, 'stop')
+            self.active.clear()
+
+    def start_web(self):
+        control = self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def reply(self, status, body, kind='text/plain; charset=utf-8'):
+                data = body.encode('utf-8')
+                self.send_response(status)
+                self.send_header('Content-Type', kind)
+                self.send_header('Content-Length', str(len(data)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                if self.path == '/':
+                    self.reply(200, CONTROL_PAGE.replace('__TOKEN__', control.token), 'text/html; charset=utf-8')
+                elif self.path == '/api/state':
+                    self.reply(200, json.dumps(control.snapshot()), 'application/json')
+                else:
+                    self.reply(404, 'Not found')
+
+            def do_POST(self):
+                if self.path != '/api/control':
+                    self.reply(404, 'Not found')
+                    return
+                if self.headers.get('X-RaspiSync-Token') != control.token:
+                    self.reply(403, 'Reload the control page')
+                    return
+                try:
+                    size = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < size <= 1024 or self.headers.get('Content-Type') != 'application/json':
+                        raise ValueError('Invalid request')
+                    data = json.loads(self.rfile.read(size))
+                    result = control.set_controls(data)
+                except (ValueError, UnicodeError) as exc:
+                    self.reply(400, str(exc))
+                    return
+                self.reply(200, json.dumps(result), 'application/json')
+
+        port = int(os.getenv('HOSTPI_WEB_PORT', '8765'))
+        try:
+            self.server = ThreadingHTTPServer(('0.0.0.0', port), Handler)
+        except OSError as exc:
+            log('Web control unavailable:', exc)
+            return
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        log('RaspiSync web control listening on port', port)
+
+    def close(self):
+        with self.cv:
+            self.closed = True
+            self.cv.notify_all()
+        self.worker.join(2)
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+
+
+def connect_and_run(control):
     mido.set_backend('mido.backends.rtmidi/LINUX_ALSA')
     ports = {}
     bridge = None
+    shrub = None
+    route = None
     hid = None
     last_scan = -10
     discovered = {}
-    log('RaspiSync v2.26 | synth-only cutoff pickup')
+    log('RaspiSync v2.27 | dual FM-1 web control and USB clock')
     specs = {
         'fm': ('Felucca MIDI', False),
         'fm_in': ('Felucca MIDI', True),
+        'shrub': ('M-VAVE FM-1', False),
         'kb': ('KOMPLETE KONTROL M32', True),
         'smc': ('SINCO SMC-Mixer-Master', True),
         'smc_out': ('SINCO SMC-Mixer-Master', False),
     }
     def detach(key):
-        nonlocal bridge, hid
+        nonlocal bridge, shrub, route, hid
         if key not in ports:
             return
+        if key in ('kb', 'shrub') and shrub is not None:
+            shrub.release()
+        if key == 'shrub':
+            control.remove_output('white')
+            shrub = None
+        if key == 'fm':
+            control.remove_output('black')
+        if key in ('fm', 'fm_in') and bridge and route == 'black':
+            try:
+                bridge.release_keyboard_notes()
+            except (OSError, RuntimeError):
+                pass
+            route = None
+            control.report_route(None)
+        if key == 'kb' and hid is not None:
+            os.close(hid)
+            hid = None
         if bridge and key == 'kb':
             try:
                 bridge.release_keyboard_notes()
@@ -871,6 +1155,11 @@ def connect_and_run():
                                 port = (mido.open_input if is_input else mido.open_output)(matches[0])
                                 ports[key] = (matches[0], port)
                                 log('USB connected:', key, matches[0])
+                                if key == 'shrub':
+                                    shrub = ShrubKeyboard(port)
+                                    control.add_output('white', port)
+                                elif key == 'fm':
+                                    control.add_output('black', port)
                             except (OSError, RuntimeError) as exc:
                                 log('USB open retry:', key, exc)
                 if bridge is None and 'fm' in ports and 'fm_in' in ports:
@@ -897,6 +1186,15 @@ def connect_and_run():
                             hid = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                         except OSError:
                             pass
+            next_route = control.select_route(bridge is not None, shrub is not None)
+            if next_route != route:
+                if route == 'black' and bridge:
+                    bridge.release_keyboard_notes()
+                elif route == 'white' and shrub:
+                    shrub.release()
+                route = next_route
+                control.report_route(route)
+                log('Keyboard destination:', route or 'none')
             for key in ('kb', 'smc', 'fm_in'):
                 if key not in ports:
                     continue
@@ -905,14 +1203,19 @@ def connect_and_run():
                 except (OSError, RuntimeError):
                     detach(key)
                     continue
-                if bridge:
-                    for msg in messages:
-                        try:
-                            {'kb': bridge.keyboard, 'smc': bridge.mixer, 'fm_in': bridge.from_skiff}[key](msg)
-                        except (OSError, RuntimeError) as exc:
-                            log('MIDI routing error:', exc)
-                            last_scan = -10
-                            break
+                for msg in messages:
+                    try:
+                        if key == 'kb':
+                            if route == 'black' and bridge:
+                                bridge.keyboard(msg)
+                            elif route == 'white' and shrub:
+                                shrub.send(msg)
+                        elif bridge:
+                            {'smc': bridge.mixer, 'fm_in': bridge.from_skiff}[key](msg)
+                    except (OSError, RuntimeError) as exc:
+                        log('MIDI routing error:', exc)
+                        last_scan = -10
+                        break
             if bridge:
                 try:
                     bridge.poll_snapshot()
@@ -926,7 +1229,7 @@ def connect_and_run():
                     ready, _, _ = select.select([hid], [], [], 0)
                     if ready:
                         data = os.read(hid, 64)
-                        if data and bridge:
+                        if data and bridge and route == 'black':
                             bridge.hid(data)
                 except (OSError, RuntimeError):
                     os.close(hid)
@@ -943,18 +1246,24 @@ def connect_and_run():
                 pass
         for key in list(ports):
             detach(key)
+        control.report_route(None)
         if hid is not None:
             os.close(hid)
 
 
 def main():
-    while RUN:
-        try:
-            connect_and_run()
-        except (OSError, RuntimeError, IOError) as err:
-            if RUN:
-                log('Waiting for USB devices / reconnecting:', str(err))
-                time.sleep(RETRY_SECONDS)
+    control = LiveControl()
+    try:
+        control.start_web()
+        while RUN:
+            try:
+                connect_and_run(control)
+            except (OSError, RuntimeError, IOError) as err:
+                if RUN:
+                    log('Waiting for USB devices / reconnecting:', str(err))
+                    time.sleep(RETRY_SECONDS)
+    finally:
+        control.close()
 
 
 if __name__ == '__main__':
