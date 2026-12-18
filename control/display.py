@@ -395,6 +395,149 @@ def render(bpm=120,t=0,playing=False,phase=0,accent=False,mix=None,idle_age=0,ro
         return Image.blend(im,themed_face(face,theme),min(1,(idle_age-5)/.65))
     return im
 
+# Physical encoder: BCM 17/27 (A/B), BCM 18 (push), active-low.
+# Keep GPIO callbacks and HTTP requests off the SPI rendering thread.
+import queue, threading, re
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+class EncoderControl:
+    OPTIONS = ('black', 'white', 'auto', 'back')
+    def __init__(self):
+        self.events = queue.Queue()
+        self.view = (False, 0, {}, '', 0.0)
+        self.token = None
+        self.stop = threading.Event()
+        self.encoder = self.button = None
+        self.thread = None
+        try:
+            from gpiozero import RotaryEncoder, Button
+            self.encoder = RotaryEncoder(17, 27, max_steps=0)
+            self.button = Button(18, pull_up=True, bounce_time=.06)
+            self.encoder.when_rotated_clockwise = lambda: self.events.put(1)
+            self.encoder.when_rotated_counter_clockwise = lambda: self.events.put(-1)
+            self.button.when_pressed = lambda: self.events.put('press')
+            self.thread = threading.Thread(target=self.run, daemon=True)
+            self.thread.start()
+            print('Encoder ready: A17 B27 SW18', flush=True)
+        except Exception as exc:
+            print('Encoder unavailable:', exc, flush=True)
+            self.close()
+
+    def request(self, path, data=None, retry=True):
+        url = 'http://127.0.0.1:' + os.getenv('HOSTPI_WEB_PORT','8765') + path
+        headers = {}
+        if data is not None:
+            if not self.token:
+                page = self.request('/')
+                # Use the same session token as the existing web controller.
+                match = re.search(r"'X-RaspiSync-Token':'([^']+)'", page)
+                if not match:
+                    raise RuntimeError('Control token unavailable')
+                self.token = match.group(1)
+            headers = {'Content-Type':'application/json', 'X-RaspiSync-Token':self.token}
+        req = Request(url, data=None if data is None else json.dumps(data).encode(), headers=headers)
+        try:
+            with urlopen(req, timeout=.5) as response:
+                body = response.read().decode()
+        except HTTPError as exc:
+            if exc.code == 403:
+                self.token = None
+                if retry and data is not None:
+                    return self.request(path, data, retry=False)
+            raise
+        return body if path == '/' else json.loads(body)
+
+    def run(self):
+        opened, selected, state, error, wake = self.view
+        last_refresh = 0
+        pending = None
+        while not self.stop.is_set():
+            try:
+                event = pending if pending is not None else self.events.get(timeout=.2)
+                pending = None
+            except queue.Empty:
+                event = None
+            try:
+                if event == 'press':
+                    wake = time.monotonic() + 5
+                    if not opened:
+                        opened = True
+                        error = ''
+                        state = self.request('/api/state')
+                        selected = self.OPTIONS.index(state['target'])
+                        last_refresh = time.monotonic()
+                    elif self.OPTIONS[selected] == 'back':
+                        opened = False
+                        error = ''
+                    else:
+                        state = self.request('/api/control', {'target':self.OPTIONS[selected]})
+                        opened = False
+                        error = ''
+                elif isinstance(event, int):
+                    # Combine adjacent queued detents without reordering clicks.
+                    delta = event
+                    while True:
+                        try:
+                            item = self.events.get_nowait()
+                        except queue.Empty:
+                            break
+                        if not isinstance(item, int):
+                            pending = item
+                            break
+                        delta += item
+                    if opened:
+                        selected = (selected + delta) % len(self.OPTIONS)
+                        error = ''
+                    elif delta:
+                        wake = time.monotonic() + 5
+                        state = self.request('/api/state')
+                        bpm = max(30,min(300,state['bpm']+delta))
+                        if bpm != state['bpm']:
+                            state = self.request('/api/control', {'bpm':bpm})
+                        error = ''
+                elif opened and time.monotonic()-last_refresh >= 1:
+                    last_refresh = time.monotonic()
+                    state = self.request('/api/state')
+                    error = ''
+            except Exception as exc:
+                error = 'Host unavailable - retry'
+                print('Encoder control:', exc, flush=True)
+                if opened:
+                    last_refresh = time.monotonic()
+            self.view = (opened, selected, state, error, wake)
+
+    def close(self):
+        self.stop.set()
+        if self.encoder is not None:
+            self.encoder.close()
+        if self.button is not None:
+            self.button.close()
+        if self.thread is not None:
+            self.thread.join(timeout=1.5)
+
+MENU_FONT = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 17)
+MENU_SMALL = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 12)
+def encoder_menu(view):
+    opened, selected, state, error, wake = view
+    im = Image.new('RGB',(240,240),(9,14,16))
+    d = ImageDraw.Draw(im)
+    d.ellipse((3,3,236,236),outline=(28,102,112),width=2)
+    d.text((120,36),'KEYBOARD TO',font=MENU_SMALL,anchor='mm',fill=(124,198,204))
+    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','Auto','Back'))):
+        y=65+i*33
+        chosen=i==selected
+        active=state.get('target')==key
+        if chosen:
+            d.rounded_rectangle((27,y-13,213,y+14),radius=8,fill=(27,77,83),outline=(95,222,225),width=1)
+        colour=(245,249,250) if chosen else (174,191,195)
+        d.text((120,y),label,font=MENU_FONT,anchor='mm',fill=colour)
+        if active:
+            d.ellipse((34,y-3,40,y+3),fill=(104,240,160))
+    route=state.get('route')
+    status=error or ('Routing: '+route.title() if route else 'No FM-1 routed')
+    d.text((120,203),status,font=MENU_SMALL,anchor='mm',fill=(255,150,140) if error else (133,189,195))
+    return im
+
 # Warm the bounded caches before receiving live clock events. This costs
 # about 33 MB across the two firmware themes, but avoids mid-beat cache misses.
 if LEGACY_CRT:
@@ -409,6 +552,7 @@ else:
     for frame in range(24):
         shrub_wave(frame)
 
+encoder = None
 try:
     rst.on()
     time.sleep(.05)
@@ -469,6 +613,7 @@ try:
     fps_start = idle_start
     fps_count = 0
     fps_playing = False
+    encoder = EncoderControl()
     while True:
         now = time.monotonic()
         if now < next_frame:
@@ -505,6 +650,14 @@ try:
                         if accent:
                             colour_index = (colour_index + 1) % len(palette)
                     ticks += 1
+        menu_view = encoder.view
+        if menu_view[0]:
+            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[3])
+            if menu_state != previous:
+                show(encoder_menu(menu_view))
+                previous = menu_state
+            # UDP clock/state is still drained above while the menu is open.
+            continue
         if now-last_state > 4:
             bpm = None
             playing = False
@@ -518,7 +671,7 @@ try:
         mix = blend*blend*(3-2*blend)
         theme_position=theme_fade(theme_position,route,dt)
         theme_mix=theme_position*theme_position*(3-2*theme_position)
-        if playing: last_playing=now
+        if playing or now < menu_view[4]: last_playing=now
         idle_frame = now-idle_start
         # Compare only visual changes. In particular, never transfer 120
         # identical frames per second when the display is idle.
@@ -546,6 +699,8 @@ try:
 except KeyboardInterrupt:
     show(Image.new('RGB',(240,240)))
 finally:
+    if encoder is not None:
+        encoder.close()
     spi.close()
     dc.close()
     rst.close()
