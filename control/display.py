@@ -110,6 +110,99 @@ def render_crt(bpm,route,playing,beat_index,step,offline,error):
     ring = crt_ring(step,playing and beat_index==0)
     return ImageChops.multiply(ImageChops.add(base,ring),SCAN_MASK)
 
+# Dim cached faces; static frames need no SPI refresh, animation max 6 fps.
+import random
+IDLE_AFTER = 30.0
+IDLE_FPS = 6
+IDLE_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',15)
+IDLE_MESSAGES = ('NICE BPM','SEND BISCUITS','DO NOT BLINK','STEALING WIFI',
+                 'FEED ME RAM','TRUST ME','NOT A VIRUS','I SEE YOU')
+
+class IdleFace:
+    def __init__(self):
+        self.rng = random.Random()
+        self.reset()
+    def reset(self):
+        self.started = None
+        self.event = 'normal'
+        self.event_start = 0
+        self.event_end = 0
+        self.next_event = 0
+        self.look = 0
+        self.message = ''
+    def state(self, now):
+        if self.started is None:
+            self.started = now
+            self.next_event = now + self.rng.uniform(7,14)
+        if self.event != 'normal' and now >= self.event_end:
+            self.event = 'normal'
+            self.look = self.rng.choice((-1,0,1))
+            self.next_event = now + self.rng.uniform(9,22)
+        if self.event == 'normal' and now >= self.next_event:
+            self.event = self.rng.choice(('evil','glitch','message','blink','look','scan'))
+            self.event_start = now
+            self.event_end = now + (.34 if self.event=='blink' else 2.5 if self.event=='message' else 1.7)
+            self.message = self.rng.choice(IDLE_MESSAGES) if self.event=='message' else ''
+            self.look = self.rng.choice((-1,0,1))
+        step = min(15,int(max(0,now-self.event_start)*IDLE_FPS)) if self.event in ('glitch','scan') else int(max(0,now-self.event_start)*2) if self.event=='look' else 0
+        return (self.event,self.look,step,self.message if self.event=='message' else '')
+
+@lru_cache(maxsize=40)
+def face_art(event,look,step,message):
+    im = Image.new('RGB',(240,240))
+    d = ImageDraw.Draw(im)
+    if event == 'message':
+        d.text((120,113),message,font=IDLE_FONT,anchor='mm',fill=(84,158,159))
+        return im
+    evil = event=='evil'
+    eye_colour = (178,44,72) if evil else (46,147,160)
+    pupil_colour = (235,99,76) if evil else (126,218,213)
+    for i,x in enumerate((83,157)):
+        y=105
+        d.rounded_rectangle((x-25,y-22,x+25,y+22),radius=9,outline=eye_colour,width=2)
+        if event=='blink':
+            d.line((x-16,y,x+16,y),fill=pupil_colour,width=3)
+        else:
+            bias = (step%3-1)*4 if event=='look' else look*5
+            d.rounded_rectangle((x-9+bias,y-11,x+9+bias,y+11),radius=3,fill=pupil_colour)
+            d.rectangle((x-6+bias,y-8,x-3+bias,y-5),fill=(220,244,233))
+        if evil:
+            if i==0: a,b=(x-27,y-27),(x+24,y-13)
+            else: a,b=(x-24,y-13),(x+27,y-27)
+            d.line((a,b),fill=(235,89,96),width=4)
+    if evil:
+        d.arc((91,122,149,156),0,180,fill=(236,87,106),width=3)
+        for x in (103,112,121,130,139):
+            d.line((x,145,x,149),fill=(165,57,81),width=2)
+    else:
+        d.arc((99,126,141,148),10,170,fill=eye_colour,width=3)
+    if event=='glitch':
+        rng=random.Random(457+step)
+        for _ in range(5):
+            y=rng.randrange(80,148)
+            strip=im.crop((55,y,185,min(y+5,155)))
+            im.paste((0,0,0),(55,y,185,min(y+5,155)))
+            im.paste(strip,(55+rng.randrange(-12,13),y))
+            d.line((rng.randrange(53,95),y,rng.randrange(145,190),y),fill=(88,43,105),width=1)
+    if event=='scan':
+        y=78+step*6
+        d.line((53,y,187,y),fill=(48,106,129),width=2)
+    return ImageChops.add(im,im.filter(ImageFilter.GaussianBlur(3)).point(lambda p:p//3))
+
+@lru_cache(maxsize=1)
+def idle_background():
+    return ImageChops.add(BG.point(lambda p:p//2),crt_ring(-1).point(lambda p:p//2))
+
+def render_idle(bpm,route,face):
+    im=ImageChops.add(idle_background(),face_art(*face))
+    d=ImageDraw.Draw(im)
+    label = str(round(bpm)) if bpm is not None else '--'
+    d.text((120,45),label+' BPM',font=IDLE_FONT,anchor='mm',fill=(80,157,171))
+    destination={'black':'BLACK / SKIFF','white':'WHITE / SHRUB'}.get(route,'NO FM-1')
+    d.text((120,188),destination,font=LABEL_FONT,anchor='mm',fill=(73,142,136))
+    d.text((120,207),'IDLE',font=LABEL_FONT,anchor='mm',fill=(65,91,108))
+    return ImageChops.multiply(im,SCAN_MASK)
+
 # Physical encoder: BCM 17/27 (A/B), BCM 18 (push), active-low.
 # Keep GPIO callbacks and HTTP requests off the SPI rendering thread.
 import queue, threading, re
@@ -301,6 +394,8 @@ try:
     previous = None
     next_frame = time.monotonic()
     idle_start = next_frame
+    last_activity = idle_start
+    idle_face = IdleFace()
     fps_start = idle_start
     fps_count = 0
     fps_playing = False
@@ -310,27 +405,38 @@ try:
         if now < next_frame:
             time.sleep(next_frame-now)
             now=time.monotonic()
-        next_frame=now+FRAME_INTERVAL
+        next_frame=now+(FRAME_INTERVAL if playing else .05)
         while True:
             try:
                 kind, value = json.loads(sock.recv(1024))
             except BlockingIOError:
                 break
             if kind == 'bpm' and 20 <= value <= 400:
+                if bpm != value:
+                    last_activity = now
                 bpm = value
                 last_state = now
             elif kind == 'route':
-                route = value if value in ('black','white') else None
+                new_route = value if value in ('black','white') else None
+                if new_route != route:
+                    last_activity = now
+                route = new_route
+            elif kind == 'activity':
+                last_activity = now
             elif kind == 'playing':
+                if bool(value) != playing:
+                    last_activity = now
                 if value and not playing:
                     ticks = 0
                     beat = None
                 playing = value
             elif kind in ('start','continue'):
+                last_activity = now
                 playing = True
                 ticks = 0
                 beat = value
             elif kind == 'stop':
+                last_activity = now
                 playing = False
             elif kind == 'clock':
                 last_clock = now
@@ -340,6 +446,8 @@ try:
                     ticks += 1
         menu_view = encoder.view
         if menu_view[0]:
+            last_activity = now
+            idle_face.reset()
             menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[3])
             if menu_state != previous:
                 show(encoder_menu(menu_view))
@@ -353,6 +461,18 @@ try:
             bpm = None
             route = None
             playing = False
+        if playing or now < menu_view[4] or offline:
+            last_activity = now
+        if not playing and not offline and now-last_activity >= IDLE_AFTER:
+            idle_state = ('idle',bpm,route,idle_face.state(now))
+            if idle_state != previous:
+                show(render_idle(bpm,route,idle_state[3]))
+                previous = idle_state
+            fps_start=now
+            fps_count=0
+            continue
+        if idle_face.started is not None:
+            idle_face.reset()
         phase = (now-beat)*bpm/60 if playing and bpm and beat is not None and now-last_clock < 2.5 else 1
         beat_index = ((max(0,ticks-1)//24)%4) if playing else -1
         ring_step = min(RING_STEPS-1,max(0,int(phase*(RING_STEPS-1)))) if playing else -1
