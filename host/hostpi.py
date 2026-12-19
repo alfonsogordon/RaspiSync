@@ -806,7 +806,8 @@ class Bridge:
 
 
 class ShrubKeyboard:
-    """Standard MIDI keyboard messages only; never send Skiff commands to Shrub."""
+    """Standard MIDI messages, with M32 knobs mapped to Shrub's factory CC map."""
+    KNOB_MAP = {14:74, 15:71, 16:20, 17:21, 18:73, 19:72, 20:94, 21:91}
     def __init__(self, port):
         self.port = port
         self.held = set()
@@ -825,6 +826,8 @@ class ShrubKeyboard:
                 self.held.discard(note)
         elif msg.type in ('pitchwheel', 'aftertouch', 'polytouch'):
             self.port.send(msg.copy(channel=0))
+        elif msg.type == 'control_change' and msg.control in self.KNOB_MAP:
+            self.port.send(msg.copy(channel=0, control=self.KNOB_MAP[msg.control]))
         elif msg.type == 'control_change' and msg.control in (1, 64):
             self.port.send(msg.copy(channel=0))
             if msg.control == 64:
@@ -1149,8 +1152,9 @@ def connect_and_run(control):
     route = None
     hid = None
     last_scan = -10
+    last_display_activity = -10
     discovered = {}
-    log('RaspiSync v2.29 | destination-aware display themes')
+    log('RaspiSync v2.30 | Shrub knob mapping and CRT idle activity')
     specs = {
         'fm': ('Felucca MIDI', False),
         'fm_in': ('Felucca MIDI', True),
@@ -1287,6 +1291,10 @@ def connect_and_run(control):
                     continue
                 for msg in messages:
                     try:
+                        if key in ('kb','smc') and (msg.type in ('control_change','pitchwheel','aftertouch','polytouch') or (msg.type == 'note_on' and msg.velocity)):
+                            if now-last_display_activity >= .25:
+                                display_event('activity', now)
+                                last_display_activity = now
                         if control.transport_message(key, msg):
                             continue
                         if key == 'shrub_in':
