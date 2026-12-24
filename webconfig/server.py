@@ -23,7 +23,26 @@ summary{cursor:pointer;color:#59f5a5;font-weight:bold}label{display:block;margin
 input,select{background:#091411;color:#d1f9e3;border:1px solid #397456;border-radius:5px;padding:9px;max-width:100%;font:inherit}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#888;margin-right:8px}.dot.ok{background:#59f5a5;box-shadow:0 0 10px #59f5a5}
 @media(prefers-reduced-motion:reduce){body.crt main{animation:none}}
-nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#10231b;color:#59f5a5;border:1px solid #397456}nav button.active{background:#59f5a5;color:#091411}section[hidden]{display:none}#deviceCards section{margin:10px 0;background:#091411}#deviceCards small{color:#59f5a5}#deviceCards label{margin-bottom:0}label{display:flex;align-items:center;justify-content:space-between;gap:10px}label input,label select{width:48%}button{margin:3px 0}body.amber{filter:hue-rotate(-65deg)}body.blue{filter:hue-rotate(75deg)}</style><main><button id='crt' style='float:right'>CRT ON</button><h1>RASPiSYNC</h1><small>WEB CONFIG / DEVELOPMENT 04</small>
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#10231b;color:#59f5a5;border:1px solid #397456}nav button.active{background:#59f5a5;color:#091411}section[hidden]{display:none}#deviceCards section{margin:10px 0;background:#091411}#deviceCards small{color:#59f5a5}#deviceCards label{margin-bottom:0}label{display:flex;align-items:center;justify-content:space-between;gap:10px}label input,label select{width:48%}button{margin:3px 0}body.amber{filter:hue-rotate(-65deg)}body.blue{filter:hue-rotate(75deg)}
+body.crt:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:11;background:linear-gradient(180deg,transparent 0%,#8fffd509 45%,#b4fff324 50%,transparent 55%);background-size:100% 180px;background-repeat:no-repeat;animation:scanbeam 7s linear infinite;box-shadow:inset 0 0 70px #0008;border-radius:24px}
+@keyframes scanbeam{from{background-position:0 -180px}to{background-position:0 calc(100% + 180px)}}
+body.crt h1{text-shadow:1px 0 #ff448866,-1px 0 #00dfff88,0 0 18px #59f5a566}
+body.crt .dot.ok{animation:ledpulse 2s ease-in-out infinite}
+@keyframes ledpulse{50%{box-shadow:0 0 16px #59f5a5;opacity:.75}}
+body.multicolor{background:radial-gradient(ellipse at top,#172c3c,#090e19 75%);color:#dcecff}
+body.multicolor section{background:#111d2b;border-color:#34516b}
+body.multicolor h1,body.multicolor h2{color:#70e9ff}
+body.multicolor summary{color:#c7a0ff}
+body.multicolor nav button{color:#83d9ff;background:#152235;border-color:#34516b}
+body.multicolor nav button.active{background:#70e9ff;color:#091411}
+body.multicolor button{background:#70e9ff}
+body.multicolor input,body.multicolor select{background:#0b1523;border-color:#46647e;color:#dcecff}
+body.multicolor #deviceCards section{background:#0b1523}
+body.multicolor #deviceCards section:nth-child(even) h2{color:#c7a0ff}
+body.multicolor #deviceCards small{color:#72f5ac}
+body.multicolor #globalStatus{color:#ffd18a}
+@media(prefers-reduced-motion:reduce){body.crt:before,body.crt .dot.ok{animation:none}body.crt:before{background:none}}
+</style><main><button id='crt' style='float:right'>CRT ON</button><h1>RASPiSYNC</h1><small>WEB CONFIG / DEVELOPMENT 05</small>
 <nav id='tabs'></nav><section data-tab='Status'><h2>System status</h2><span class="dot" id="dot"></span><div id="status">Connecting...</div></section>
 <section data-tab="Devices"><h2 id="deviceCount">Connected devices</h2><div id="deviceCards">Detecting...</div><button id="refresh">Refresh</button><details><summary>Advanced diagnostics</summary><pre id="devices"></pre></details></section>
 <section data-tab="Assignments"><details open><summary>Control assignments</summary><p><small>Draft profile — saved in this browser only; not applied to MIDI engine.</small></p><div id="assignments"></div><button id="save">Save draft</button> <button id="reset">Reset draft</button> <button id="export">Export JSON</button><p id="saved"></p></details></section>
@@ -44,9 +63,9 @@ const fields=[
 ['roles','mixer','Mixer device','SMC-Mixer'],['roles','keyboard','Keyboard device','Komplete Kontrol M32'],['roles','synthA','Synth A','FM-1'],['roles','synthB','Synth B',''],
 ['routing','target','Controller target',['Active synth','Synth A','Synth B','Both']],['routing','keyboardChannel','Keyboard channel',['Selected track',...Array.from({length:16},(_,i)=>String(i+1))]],['routing','remoteChannel','Remote channel',Array.from({length:16},(_,i)=>String(i+1)), '15'],['routing','clockForward','Forward MIDI clock',['On','Off']],['routing','transportForward','Forward transport',['On','Off']],
 ['behavior','pickup','Fader pickup',['On','Off']],['behavior','shift','Shift mode',['Momentary','Toggle']],['behavior','shiftKnobs','Shift FX knobs',['Track filter','Delay','Reverb']],['behavior','masterFilter','Master filter',['HPF','LPF']],
-['display','theme','Web theme',['Green','Amber','Blue']],['display','brightness','Hardware brightness',['100%','75%','50%','25%']],['display','idle','Idle face',['On','Off']],['display','encoder','Encoder default',['BPM','Synth selection']]];
+['display','theme','Web theme',['Full colour','Green','Amber','Blue']],['display','brightness','Hardware brightness',['100%','75%','50%','25%']],['display','idle','Idle face',['On','Off']],['display','encoder','Encoder default',['BPM','Synth selection']]];
 for(const [group,id,name,opts] of fields){const l=document.createElement('label');l.textContent=name;const el=document.createElement(Array.isArray(opts)?'select':'input');el.id=id;if(Array.isArray(opts)){for(const v of opts)el.add(new Option(v,v))}else{el.value=opts;el.maxLength=100}l.append(el);by(group).append(l)}
-function theme(){document.body.classList.toggle('amber',by('theme').value==='Amber');document.body.classList.toggle('blue',by('theme').value==='Blue')}
+function theme(){document.body.classList.toggle('multicolor',by('theme').value==='Full colour');document.body.classList.toggle('amber',by('theme').value==='Amber');document.body.classList.toggle('blue',by('theme').value==='Blue')}
 by('theme').onchange=theme;
 for(const name of ['Status','Devices','Routing','Assignments','Clock','Display','Profiles']){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(s=>s.hidden=s.dataset.tab!==name);[...by('tabs').children].forEach(x=>x.classList.toggle('active',x===b))};by('tabs').append(b)}by('tabs').firstChild.click();
 function load(){let d={};try{d=JSON.parse(localStorage.getItem('raspisync-draft')||'{}')}catch(e){}
