@@ -2,7 +2,11 @@ import time, math, socket, json, os
 import numpy as np
 import spidev
 from gpiozero import OutputDevice
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageColor
+import themes_fx as fx
+THEMES = fx.read()
+PROFILE = THEMES["profiles"][THEMES["active"]]
+
 
 dc = OutputDevice(25)
 rst = OutputDevice(24)
@@ -27,17 +31,17 @@ BLUE565=LUT>>3
 from functools import lru_cache
 
 def scan_phase(now):
-    return int(now * 20) % 64
+    return int(now * (5 + PROFILE["scan_speed"] * 5)) % 64
 
-@lru_cache(maxsize=64)
-def scan_overlay(phase):
-    im = Image.new('RGB',(240,240))
-    d = ImageDraw.Draw(im)
-    y = phase * 4 - 8
-    for offset in range(-8,9):
-        strength = int(23 * (1-abs(offset)/9))
-        d.line((0,y+offset,239,y+offset),
-               fill=(strength//2,strength,strength))
+@lru_cache(maxsize=1)
+def scan_overlay():
+    # Only 17 rows of beam pixels are needed, regardless of position.
+    im=Image.new("RGB",(240,17))
+    d=ImageDraw.Draw(im)
+    colour=ImageColor.getrgb(PROFILE["primary"])
+    for row in range(17):
+        strength=int((8+5*PROFILE["scan_strength"])*(1-abs(row-8)/9))
+        d.line((0,row,239,row),fill=tuple(strength*c//255 for c in colour))
     return im
 
 fast_pack = None
@@ -50,7 +54,7 @@ def show(im):
     if top < bottom:
         im = im.copy()
         box = (0,top,240,bottom)
-        im.paste(ImageChops.add(im.crop(box),scan_overlay(phase).crop(box)),box)
+        im.paste(ImageChops.add(im.crop(box),scan_overlay().crop((0,top-(y-8),240,bottom-(y-8)))),box)
     # Pillow's BGR;16 raw mode is little-endian RGB565.
     # Swap bytes for the GC9A01 wire format.
     global fast_pack
@@ -90,7 +94,37 @@ Y,X = np.mgrid[-1:1:240j,-1:1:240j].astype(np.float32)
 R = np.hypot(X,Y)
 ANGLE = (np.arctan2(Y,X)+math.pi*2+math.pi/2)%math.tau
 SCAN = np.broadcast_to(np.where(np.arange(240)%3==0,.70,1.)[:,None],(240,240))
-SCAN_MASK = Image.fromarray((SCAN*255).astype(np.uint8)).convert('RGB')
+def scan_mask():
+    row = Image.new("RGB",(1,240))
+    row.putdata([(255-25*PROFILE["scan_strength"],)*3 if y%3==0 else (255,)*3 for y in range(240)])
+    return row.resize((240,240), getattr(Image,"Resampling",Image).NEAREST)
+SCAN_MASK = scan_mask()
+
+def tint(im):
+    # Keep the existing full-colour dashboard for the default Chaos palette.
+    if THEMES["active"]=="chaos" and (PROFILE["primary"],PROFILE["secondary"])==fx.COLORS["chaos"]:
+        return im
+    a,b = ImageColor.getrgb(PROFILE["primary"]),ImageColor.getrgb(PROFILE["secondary"])
+    gray=im.convert("L")
+    # Map luminance through both custom phosphor colours; preserve black.
+    return Image.merge("RGB",tuple(gray.point(channel) for channel in tint_lut(a,b)))
+
+@lru_cache(maxsize=8)
+def tint_lut(a,b):
+    return tuple(tuple(round(a[c]*min(1,v/150)) if v<150 else round(a[c]+(b[c]-a[c])*(v-150)/105) for v in range(256)) for c in range(3))
+
+def refresh_theme():
+    global THEMES, PROFILE, SCAN_MASK
+    new=fx.read()
+    if new==THEMES: return False
+    active=new["active"]; profile=new["profiles"][active]
+    changed=active!=THEMES["active"] or profile!=PROFILE
+    THEMES=new; PROFILE=profile
+    if not changed: return False
+    SCAN_MASK=scan_mask()
+    for render in (scan_overlay,render_crt,face_art,render_idle,idle_background,eye_sprite,play_sprite):
+        render.cache_clear()
+    return True
 VIGNETTE = np.clip(1-R**2,0,1)
 BG = Image.fromarray(np.stack([5+VIGNETTE*3,9+VIGNETTE*9,16+VIGNETTE*11],axis=-1).astype(np.uint8))
 CORE = np.exp(-((R-.94)/.018)**2)
@@ -151,7 +185,7 @@ def crt_dashboard(label,route,playing,beat_index,offline,error):
 def render_crt(bpm,route,playing,beat_index,step,offline,error):
     base = crt_dashboard(str(round(bpm)) if bpm is not None else '--',route,playing,beat_index,offline,error)
     ring = crt_ring(step,playing and beat_index==0)
-    return ImageChops.multiply(ImageChops.add(base,ring),SCAN_MASK)
+    return ImageChops.multiply(tint(ImageChops.add(base,ring)),SCAN_MASK)
 
 # Dim cached faces; static frames need no SPI refresh, animation max 6 fps.
 import random
@@ -173,127 +207,122 @@ class IdleFace:
         self.next_event = 0
         self.look = 0
         self.message = ''
+    def delay(self):
+        rate=PROFILE["glitch_rate"]
+        return self.rng.uniform(2,5)*3/max(1,rate)
     def state(self, now):
         if self.started is None:
             self.started = now
-            self.next_event = now + self.rng.uniform(2,5)
+            self.next_event = now + self.delay()
         if self.event != 'normal' and now >= self.event_end:
             self.event = 'normal'
             self.look = self.rng.choice((-1,0,1))
-            self.next_event = now + self.rng.uniform(2,6)
-        if self.event == 'normal' and now >= self.next_event:
-            self.event = self.rng.choice(('evil','glitch','glitch','blackout','look','code','rain','scope','corrupt','scan'))
+            self.next_event = now + self.delay()
+        if not PROFILE['glitch_rate']:
+            self.event='normal'
+        if PROFILE['glitch_rate'] and self.event == 'normal' and now >= self.next_event:
+            self.event = self.rng.choice(('evil','glitch','glitch','look','code','rain','scope','corrupt','scan','split','tear','noise','blink'))
             self.event_start = now
-            self.event_end = now + (.34 if self.event=='blink' else 2.5 if self.event=='message' else 1.7)
+            self.event_end = now + (.34 if self.event=='blink' else self.rng.uniform(.55,1.7))
             self.message = self.rng.choice(IDLE_MESSAGES) if self.event=='message' else ''
             self.look = self.rng.choice((-1,0,1))
-        step = int(now*IDLE_FPS)%24
+        step = int(now*PROFILE["color_speed"]*6)%96
 
-        return (self.event,self.look,step,self.message if self.event=='message' else '')
+        if self.event in ('code','rain','corrupt','scope'): step=0
+        return (self.event,self.look,step,int(now*8)%12 if self.event not in ("normal","look","evil","blink") else 0)
+
+def eye_palette():
+    a,b=map(ImageColor.getrgb,(PROFILE["primary"],PROFILE["secondary"]))
+    if THEMES["active"]=="chaos":
+        return (a,b,(255,175,30),(90,255,130),(170,70,255),(255,45,55))
+    if THEMES["active"]=="neon": return (a,b,(255,70,185),a)
+    return (a,b,a)
+
+def blended(palette, phase):
+    v=phase%1*len(palette); i=int(v); f=v-i
+    return tuple(round(a+(b-a)*f) for a,b in zip(palette[i],palette[(i+1)%len(palette)]))
+
+@lru_cache(maxsize=128)
+def eye_sprite(look,step,evil=False):
+    # Small sprites only: cache 96 colour phases and smear via simple strip pastes.
+    im=Image.new("RGB",(136,36)); d=ImageDraw.Draw(im)
+    palette=eye_palette()
+    for i,x in enumerate((30,104)):
+        points=[(x-28,2),(x+25,17),(x+18,30),(x-22,25)] if i==0 else [(x-25,17),(x+28,2),(x+22,25),(x-18,30)]
+        mask=Image.new("L",(136,36)); ImageDraw.Draw(mask).polygon(points,fill=255)
+        band=Image.new("RGB",(136,36)); bd=ImageDraw.Draw(band)
+        for col in range(max(0,x-28),min(136,x+29)):
+            offset=(col-x)/100 if PROFILE["gradient"] else 0
+            c=blended(palette,step/96+offset+i*.23)
+            if evil: c=tuple(min(255,int(v*.75+(100 if j==0 else 0))) for j,v in enumerate(c))
+            bd.line((col,0,col,35),fill=c)
+        im.paste(band,(0,0),mask)
+        d.rectangle((x-3+look*5,13,x+3+look*5,23),fill=(5,9,16))
+    return ImageChops.add(im,im.filter(ImageFilter.GaussianBlur(2)).point(lambda v:v//3))
 
 @lru_cache(maxsize=96)
-def face_art(event,look,step,message):
-    im = Image.new('RGB',(240,240))
-    d = ImageDraw.Draw(im)
-    if event == 'message':
-        d.text((120,113),message,font=IDLE_FONT,anchor='mm',fill=(84,158,159))
-        return im
-    if event == 'blackout':
-        return im
-    rng = random.Random(813+step)
-    colours = [(40,230,255),(255,40,160),
-               (255,175,30),(90,255,130),
-               (170,70,255),(255,45,55)]
-
-    if event in ('code','rain','corrupt','scope'):
-        if event == 'scope':
+def face_art(event,look,step,frame):
+    im=Image.new("RGB",(240,240)); d=ImageDraw.Draw(im)
+    rng=random.Random(813+frame)
+    colours=eye_palette()
+    power=PROFILE["glitch_power"]
+    if event in ("code","rain","corrupt","scope"):
+        if event=="scope":
             for j,c in enumerate(colours[:3]):
-                points = []
-                for x in range(30,211,3):
-                    y = 120 + 24*math.sin(
-                        x*.08+step*.3+j*2)
-                    points.append((x,int(y)))
-                d.line(points,fill=c,width=2)
-        elif event == 'corrupt':
-            d.text((120,86),'SIGNAL LOST',
-                   font=IDLE_FONT,anchor='mm',
-                   fill=colours[step%6])
-            d.text((120,116),'0xDEADBEEF',
-                   font=IDLE_FONT,anchor='mm',
-                   fill=(255,60,90))
-            for i in range(12):
-                x=rng.randrange(35,180)
-                y=rng.randrange(135,165)
-                d.rectangle((x,y,x+20,y+2),
-                            fill=rng.choice(colours))
-        elif event == 'rain':
-            for col in range(12):
-                x=30+col*16
-                for j in range(7):
-                    y=55+(step*6+j*15+col*13)%120
-                    c=colours[col%6]
-                    d.text((x,y),rng.choice('01ABCDEF'),
-                           font=LABEL_FONT,fill=c)
+                d.line([(x,int(120+24*math.sin(x*.08+frame*.45+j*2))) for x in range(30,211,3)],fill=c,width=2)
+        elif event=="corrupt":
+            for y,label in ((86,"SIGNAL LOST"),(116,"0xDEADBEEF")):
+                d.text((120,y),label,font=IDLE_FONT,anchor="mm",fill=colours[frame%len(colours)])
+            for _ in range(power*3):
+                x=rng.randrange(35,180); y=rng.randrange(135,165)
+                d.rectangle((x,y,x+20,y+2),fill=rng.choice(colours))
+        elif event=="rain":
+            for col in range(10):
+                for j in range(5):
+                    d.text((36+col*16,55+(frame*10+j*20+col*13)%120),rng.choice("01ABCDEF"),font=LABEL_FONT,fill=colours[col%len(colours)])
         else:
-            for j in range(8):
-                code=''.join(rng.choice('0123456789ABCDEF')
-                             for _ in range(17))
-                d.text((120,60+j*15),code,
-                       font=LABEL_FONT,anchor='mm',
-                       fill=colours[(j+step//4)%6])
+            for j in range(7):
+                d.text((120,65+j*15),"".join(rng.choice("0123456789ABCDEF") for _ in range(17)),font=LABEL_FONT,anchor="mm",fill=colours[j%len(colours)])
         return im
+    if event=="blink":
+        for x in (83,157): d.line((x-22,105,x+22,105),fill=blended(colours,step/96),width=2)
+    else:
+        im.paste(eye_sprite(look,step,event=="evil"),(53,85))
+    if event=="evil":
+        d.line([(83,131),(98,145),(120,150),(142,145),(157,131)],fill=colours[1],width=3)
+    if event in ("glitch","tear","split","noise"):
+        for _ in range(power*3):
+            y=rng.randrange(80,145); h=rng.randrange(1,6)
+            strip=im.crop((50,y,190,y+h))
+            im.paste((0,0,0),(50,y,190,y+h))
+            shift=rng.randint(-power*5,power*5)
+            im.paste(strip,(50+shift,y))
+            if event in ("noise","split"):
+                x=rng.randrange(40,170); d.line((x,y,x+rng.randrange(5,30),y),fill=rng.choice(colours))
+    if event=="scan":
+        y=78+frame*6; d.line((53,y,187,y),fill=colours[0],width=2)
+    return im
 
-    evil = event=='evil'
-    eye_colour = (255,35,65) if evil else colours[(step//4)%6]
-    pupil_colour = (235,99,76) if evil else (126,218,213)
-    for i,x in enumerate((83,157)):
-        y = 105
-        bias = look * 5
-        if event == 'blink':
-            d.line((x-22,y,x+22,y),
-                   fill=eye_colour,width=2)
-            continue
-        if i == 0:
-            points = [(x-28,y-18),(x+25,y-3),
-                      (x+18,y+10),(x-22,y+5)]
-        else:
-            points = [(x-25,y-3),(x+28,y-18),
-                      (x+22,y+5),(x-18,y+10)]
-        d.polygon(points,fill=eye_colour)
-        d.rectangle((x-3+bias,y-4,x+3+bias,y+4),
-                    fill=(5,9,16))
-    if evil:
-        d.line([(83,131),(98,145),(120,150),
-                (142,145),(157,131)],
-               fill=(236,87,106),width=3)
-        for x in range(101,141,9):
-            d.line((x,140,x,148),
-                   fill=(165,57,81),width=2)
-    if event=='glitch':
-        rng=random.Random(457+step)
-        for _ in range(9):
-            y=rng.randrange(80,148)
-            strip=im.crop((55,y,185,min(y+5,155)))
-            im.paste((0,0,0),(55,y,185,min(y+5,155)))
-            im.paste(strip,(55+rng.randrange(-22,23),y))
-            d.line((rng.randrange(53,95),y,rng.randrange(145,190),y),fill=(88,43,105),width=1)
-    if event=='scan':
-        y=78+step*6
-        d.line((53,y,187,y),fill=(48,106,129),width=2)
-    return ImageChops.add(im,im.filter(ImageFilter.GaussianBlur(3)).point(lambda p:p//3))
+@lru_cache(maxsize=96)
+def play_sprite(face):
+    # Tiny overlay above BPM label; never covers BPM / beat / routing.
+    event,look,step,frame=face
+    if event not in ("glitch","tear","split","noise","scan","evil","blink"):
+        event="normal"
+    return face_art(event,look,step,frame).crop((30,78,210,153)).resize((72,30),getattr(Image,"Resampling",Image).BILINEAR)
 
 @lru_cache(maxsize=1)
 def idle_background():
-    return ImageChops.add(BG.point(lambda p:p//2),crt_ring(-1).point(lambda p:p//2))
+    return tint(ImageChops.add(BG.point(lambda p:p//2),crt_ring(-1).point(lambda p:p//2)))
 
 @lru_cache(maxsize=96)
 def render_idle(bpm,route,face):
     im=ImageChops.add(idle_background(),face_art(*face))
     d=ImageDraw.Draw(im)
     label = str(round(bpm)) if bpm is not None else '--'
-    d.text((120,45),label+' BPM',font=IDLE_FONT,anchor='mm',fill=(80,157,171))
+    d.text((120,45),label+' BPM',font=IDLE_FONT,anchor='mm',fill=ImageColor.getrgb(PROFILE['primary']))
     destination={'black':'BLACK / SKIFF','white':'WHITE / SHRUB'}.get(route,'NO FM-1')
-    d.text((120,188),destination,font=LABEL_FONT,anchor='mm',fill=(73,142,136))
+    d.text((120,188),destination,font=LABEL_FONT,anchor='mm',fill=ImageColor.getrgb(PROFILE['secondary']))
     d.text((120,207),'IDLE',font=LABEL_FONT,anchor='mm',fill=(65,91,108))
     return ImageChops.multiply(im,SCAN_MASK)
 
@@ -303,7 +332,7 @@ import queue, threading, re
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 class EncoderControl:
-    OPTIONS = ('black', 'white', 'auto', 'back')
+    OPTIONS = ('black', 'white', 'auto', 'themes', 'back')
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
@@ -353,6 +382,7 @@ class EncoderControl:
         opened, selected, state, error, wake = self.view
         last_refresh = 0
         pending = None
+        theme_menu = None
         while not self.stop.is_set():
             try:
                 event = pending if pending is not None else self.events.get(timeout=.2)
@@ -365,9 +395,18 @@ class EncoderControl:
                     if not opened:
                         opened = True
                         error = ''
-                        state = self.request('/api/state')
-                        selected = self.OPTIONS.index(state['target'])
+                        try:
+                            state = self.request('/api/state')
+                            selected = self.OPTIONS.index(state['target'])
+                        except Exception:
+                            state = {}; selected = self.OPTIONS.index('themes')
                         last_refresh = time.monotonic()
+                    elif theme_menu is not None:
+                        if not theme_menu.press(): theme_menu=None
+                        error=''
+                    elif self.OPTIONS[selected] == 'themes':
+                        theme_menu=fx.ThemeMenu()
+                        error=''
                     elif self.OPTIONS[selected] == 'back':
                         opened = False
                         error = ''
@@ -387,7 +426,10 @@ class EncoderControl:
                             pending = item
                             break
                         delta += item
-                    if opened:
+                    if theme_menu is not None:
+                        if delta: theme_menu.rotate(delta)
+                        error=''
+                    elif opened:
                         selected = (selected + delta) % len(self.OPTIONS)
                         error = ''
                     elif delta:
@@ -397,16 +439,16 @@ class EncoderControl:
                         if bpm != state['bpm']:
                             state = self.request('/api/control', {'bpm':bpm})
                         error = ''
-                elif opened and time.monotonic()-last_refresh >= 1:
+                elif opened and theme_menu is None and time.monotonic()-last_refresh >= 1:
                     last_refresh = time.monotonic()
                     state = self.request('/api/state')
                     error = ''
             except Exception as exc:
-                error = 'Host unavailable - retry'
+                error = 'Settings error - retry' if theme_menu else 'Host unavailable - retry'
                 print('Encoder control:', exc, flush=True)
                 if opened:
                     last_refresh = time.monotonic()
-            self.view = (opened, selected, state, error, wake)
+            self.view = (opened, selected, dict(state, _fx_menu=theme_menu.view() if theme_menu else None), error, wake)
 
     def close(self):
         self.stop.set()
@@ -419,25 +461,44 @@ class EncoderControl:
 
 MENU_FONT = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 17)
 MENU_SMALL = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 12)
+@lru_cache(maxsize=24)
+def theme_menu_image(menu,error,primary):
+    index,edit,rows=menu
+    im=Image.new('RGB',(240,240)); d=ImageDraw.Draw(im)
+    d.text((120,32),'THEMES / FX',font=MENU_FONT,anchor='mm',fill=primary)
+    for i in range(max(0,index-1),min(len(rows),index+2)):
+        y=115+(i-index)*42
+        label,value=rows[i]
+        if i==index: d.rounded_rectangle((24,y-19,216,y+19),radius=8,outline=primary,fill=(20,28,32))
+        d.text((120,y-7),label,font=MENU_SMALL,anchor='mm',fill=(225,230,235))
+        d.text((120,y+7),value,font=MENU_FONT,anchor='mm',fill=primary if i==index else (140,150,155))
+    d.text((120,200),error or ('Turn: adjust / press: done' if edit else 'Turn: select / press: edit'),font=MENU_SMALL,anchor='mm',fill=primary)
+    return ImageChops.multiply(im,SCAN_MASK)
+
 def encoder_menu(view):
     opened, selected, state, error, wake = view
+    if state.get('_fx_menu') is not None:
+        return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'])
+    return main_menu_image(selected,state.get('target'),state.get('route'),error)
+
+@lru_cache(maxsize=24)
+def main_menu_image(selected,target,route,error):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
     d.text((120,36),'KEYBOARD TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','Auto','Back'))):
-        y=65+i*33
+    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','Auto','Themes / FX','Back'))):
+        y=57+i*30
         chosen=i==selected
-        active=state.get('target')==key
+        active=target==key
         if chosen:
             d.rounded_rectangle((27,y-13,213,y+14),radius=8,fill=(27,62,83),outline=CYAN,width=1)
         colour=(245,249,250) if chosen else (174,191,195)
         d.text((120,y),label,font=MENU_FONT,anchor='mm',fill=colour)
         if active:
             d.ellipse((34,y-3,40,y+3),fill=MINT)
-    route=state.get('route')
     status=error or ('Routing: '+route.title() if route else 'No FM-1 routed')
     d.text((120,203),status,font=MENU_SMALL,anchor='mm',fill=(255,150,140) if error else (133,189,195))
-    return ImageChops.multiply(im,SCAN_MASK)
+    return ImageChops.multiply(tint(im),SCAN_MASK)
 
 # Warm only the static ring frames; no per-frame blur or firmware theme fades.
 crt_ring(-1)
@@ -490,6 +551,10 @@ try:
     idle_start = next_frame
     last_activity = idle_start
     idle_face = IdleFace()
+    play_face = IdleFace()
+    play_until=0.0
+    play_next=0.0
+    theme_poll=0.0
     fps_start = idle_start
     fps_count = 0
     fps_playing = False
@@ -538,11 +603,19 @@ try:
                     if ticks % 24 == 0:
                         beat = value
                     ticks += 1
+        if now>=theme_poll:
+            theme_poll=now+1
+            if refresh_theme():
+                previous=None
+                theme_menu_image.cache_clear()
+                main_menu_image.cache_clear()
+                idle_face.reset()
+                play_until=play_next=0
         menu_view = encoder.view
         if menu_view[0]:
             last_activity = now
             idle_face.reset()
-            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[3])
+            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[3], menu_view[2].get('_fx_menu'))
             if (menu_state, scan_phase(now)) != previous:
                 show(encoder_menu(menu_view))
                 previous = (menu_state, scan_phase(now))
@@ -557,7 +630,7 @@ try:
             playing = False
         if playing or now < menu_view[4] or offline:
             last_activity = now
-        if not playing and not offline and now-last_activity >= IDLE_AFTER:
+        if PROFILE['idle_face'] and not playing and not offline and now-last_activity >= IDLE_AFTER:
             idle_state = ('idle',bpm,route,idle_face.state(now))
             if (idle_state, scan_phase(now)) != previous:
                 show(render_idle(bpm,route,idle_state[3]))
@@ -576,10 +649,28 @@ try:
             fps_start=now
             fps_count=0
             fps_playing=playing
-        if (state, scan_phase(now)) != previous:
+        face=None
+        if playing and PROFILE["play_eyes"]:
+            if not play_next: play_next=now+play_face.delay()
+            if now>=play_next:
+                play_until=now+play_face.rng.uniform(.7,1.6)
+                play_next=play_until+play_face.delay()*2
+                play_face.reset()
+                play_face.state(now)
+                play_face.event=play_face.rng.choice(("normal","glitch","tear","split","noise","evil")) if PROFILE["glitch_rate"] else "normal"
+                play_face.event_end=play_until
+            if now<play_until: face=play_face.state(now)
+        else:
+            play_until=play_next=0
+        key=(state,scan_phase(now),face)
+        if key != previous:
             im = render_crt(*state)
+            if face is not None:
+                im=im.copy()
+                box=(84,17,156,47)
+                im.paste(ImageChops.add(im.crop(box),play_sprite(face)),box)
             show(im)
-            previous = (state, scan_phase(now))
+            previous = key
             fps_count+=1
         if now-fps_start>=10:
             if FPS_LOG and playing:
@@ -594,3 +685,4 @@ finally:
     spi.close()
     dc.close()
     rst.close()
+
