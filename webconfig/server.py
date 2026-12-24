@@ -23,12 +23,12 @@ summary{cursor:pointer;color:#59f5a5;font-weight:bold}label{display:block;margin
 input,select{background:#091411;color:#d1f9e3;border:1px solid #397456;border-radius:5px;padding:9px;max-width:100%;font:inherit}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#888;margin-right:8px}.dot.ok{background:#59f5a5;box-shadow:0 0 10px #59f5a5}
 @media(prefers-reduced-motion:reduce){body.crt main{animation:none}}
-nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#10231b;color:#59f5a5;border:1px solid #397456}nav button.active{background:#59f5a5;color:#091411}section[hidden]{display:none}label{display:flex;align-items:center;justify-content:space-between;gap:10px}label input,label select{width:48%}button{margin:3px 0}body.amber{filter:hue-rotate(-65deg)}body.blue{filter:hue-rotate(75deg)}</style><main><button id='crt' style='float:right'>CRT ON</button><h1>RASPiSYNC</h1><small>WEB CONFIG / DEVELOPMENT 03</small>
+nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#10231b;color:#59f5a5;border:1px solid #397456}nav button.active{background:#59f5a5;color:#091411}section[hidden]{display:none}#deviceCards section{margin:10px 0;background:#091411}#deviceCards small{color:#59f5a5}#deviceCards label{margin-bottom:0}label{display:flex;align-items:center;justify-content:space-between;gap:10px}label input,label select{width:48%}button{margin:3px 0}body.amber{filter:hue-rotate(-65deg)}body.blue{filter:hue-rotate(75deg)}</style><main><button id='crt' style='float:right'>CRT ON</button><h1>RASPiSYNC</h1><small>WEB CONFIG / DEVELOPMENT 04</small>
 <nav id='tabs'></nav><section data-tab='Status'><h2>System status</h2><span class="dot" id="dot"></span><div id="status">Connecting...</div></section>
-<section data-tab="Devices"><h2>MIDI devices & routing</h2><pre id="devices">Loading...</pre><button id="refresh">Refresh</button></section>
+<section data-tab="Devices"><h2 id="deviceCount">Connected devices</h2><div id="deviceCards">Detecting...</div><button id="refresh">Refresh</button><details><summary>Advanced diagnostics</summary><pre id="devices"></pre></details></section>
 <section data-tab="Assignments"><details open><summary>Control assignments</summary><p><small>Draft profile — saved in this browser only; not applied to MIDI engine.</small></p><div id="assignments"></div><button id="save">Save draft</button> <button id="reset">Reset draft</button> <button id="export">Export JSON</button><p id="saved"></p></details></section>
 <section data-tab="Clock"><details open><summary>Clock &amp; sync</summary><label>Clock source <select id="clock"><option>Internal</option><option>MIDI</option><option>Pico analogue</option></select></label><label>BPM <input id="bpm" type="number" min="20" max="300" value="120"></label><label>Analogue PPQN <select id="ppqn"><option>1</option><option>2</option><option>4</option><option>24</option></select></label><small>Draft settings only. Pico not required.</small></details></section>
-<section data-tab="Devices"><h2>Device roles</h2><div id="roles"></div></section>
+<div id="roles" hidden></div>
 <section data-tab="Routing"><h2>MIDI routing</h2><div id="routing"></div></section>
 <section data-tab="Assignments"><h2>Control behaviour</h2><div id="behavior"></div></section>
 <section data-tab="Display"><h2>Display & encoder</h2><div id="display"></div></section>
@@ -39,6 +39,7 @@ nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#102
 let busy=false;
 const defaults=[...Array.from({length:6},(_,i)=>['Fader '+(i+1),40+i]),['Master filter',46],['Master level',47],...Array.from({length:6},(_,i)=>['FX '+(i+1),30+i]),...Array.from({length:6},(_,i)=>['Mute '+(i+1),20+i]),...Array.from({length:6},(_,i)=>['Solo '+(i+1),70+i]),...Array.from({length:6},(_,i)=>['Select '+(i+1),76+i]),['Play',52],['Pause',53],['Record',54]];
 const by=id=>document.getElementById(id);
+let deviceRoles={};let deviceSignature=null;
 const fields=[
 ['roles','mixer','Mixer device','SMC-Mixer'],['roles','keyboard','Keyboard device','Komplete Kontrol M32'],['roles','synthA','Synth A','FM-1'],['roles','synthB','Synth B',''],
 ['routing','target','Controller target',['Active synth','Synth A','Synth B','Both']],['routing','keyboardChannel','Keyboard channel',['Selected track',...Array.from({length:16},(_,i)=>String(i+1))]],['routing','remoteChannel','Remote channel',Array.from({length:16},(_,i)=>String(i+1)), '15'],['routing','clockForward','Forward MIDI clock',['On','Off']],['routing','transportForward','Forward transport',['On','Off']],
@@ -49,10 +50,11 @@ function theme(){document.body.classList.toggle('amber',by('theme').value==='Amb
 by('theme').onchange=theme;
 for(const name of ['Status','Devices','Routing','Assignments','Clock','Display','Profiles']){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(s=>s.hidden=s.dataset.tab!==name);[...by('tabs').children].forEach(x=>x.classList.toggle('active',x===b))};by('tabs').append(b)}by('tabs').firstChild.click();
 function load(){let d={};try{d=JSON.parse(localStorage.getItem('raspisync-draft')||'{}')}catch(e){}
+deviceRoles=d.deviceRoles||{};deviceSignature=null;
 by('assignments').replaceChildren();defaults.forEach(([name,cc],i)=>{const l=document.createElement('label');l.textContent=name+' · CC ';const n=document.createElement('input');n.type='number';n.min=0;n.max=127;n.required=true;n.id='cc'+i;n.value=d.cc?.[name]??cc;l.append(n);by('assignments').append(l)});
 for(const [,id,,opts,def] of fields)by(id).value=d.options?.[id]??def??(Array.isArray(opts)?opts[0]:opts);theme();
 by('clock').value=d.clock||'Internal';by('bpm').value=d.bpm||120;by('ppqn').value=d.ppqn||'2';}
-function draft(){if(![...document.querySelectorAll('input')].every(n=>n.checkValidity())){by('globalStatus').textContent='Invalid draft: check CC (0–127) and BPM (20–300)';return null;}return {options:Object.fromEntries(fields.map(([,id])=>[id,by(id).value])),cc:Object.fromEntries(defaults.map(([name],i)=>[name,Number(by('cc'+i).value)])),clock:by('clock').value,bpm:Number(by('bpm').value),ppqn:Number(by('ppqn').value)}}
+function draft(){if(![...document.querySelectorAll('input')].every(n=>n.checkValidity())){by('globalStatus').textContent='Invalid draft: check CC (0–127) and BPM (20–300)';return null;}return {deviceRoles:{...deviceRoles},options:Object.fromEntries(fields.map(([,id])=>[id,by(id).value])),cc:Object.fromEntries(defaults.map(([name],i)=>[name,Number(by('cc'+i).value)])),clock:by('clock').value,bpm:Number(by('bpm').value),ppqn:Number(by('ppqn').value)}}
 by('save').onclick=()=>{const d=draft();if(d){localStorage.setItem('raspisync-draft',JSON.stringify(d));by('saved').textContent='Draft saved locally. MIDI unchanged.'}};
 by('reset').onclick=()=>{localStorage.removeItem('raspisync-draft');load();by('saved').textContent='Draft reset.'};
 by('export').onclick=()=>{const d=draft();if(!d)return;const u=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='raspisync-draft.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};
@@ -63,12 +65,29 @@ function profiles(){try{return JSON.parse(localStorage.getItem('raspisync-profil
 function listProfiles(){by('profiles').replaceChildren();for(const p of profiles())by('profiles').add(new Option(p.name,p.name))}
 by('saveProfile').onclick=()=>{const d=draft(),name=by('profile').value.trim();if(!d||!name)return;const p=profiles().filter(x=>x.name!==name);p.push({name,data:d});localStorage.setItem('raspisync-profiles',JSON.stringify(p));listProfiles();by('profiles').value=name;by('profileStatus').textContent='Saved locally'};
 by('loadProfile').onclick=()=>{const p=profiles().find(x=>x.name===by('profiles').value);if(p){localStorage.setItem('raspisync-draft',JSON.stringify(p.data));by('profile').value=p.name;load();by('profileStatus').textContent='Loaded draft — hardware unchanged'}};listProfiles();
+function renderDevices(raw){
+ const found=[];const counts={};
+ for(const line of raw.split(String.fromCharCode(10))){
+ const m=line.match(/^client (\d+): '(.*)' \[type=kernel,card=(\d+)\]/);
+ if(!m)continue;const name=m[2];counts[name]=(counts[name]||0)+1;found.push({name,key:name+' #'+counts[name],card:m[3]});
+ }
+ const signature=JSON.stringify(found);if(signature===deviceSignature)return;deviceSignature=signature;
+ by('deviceCount').textContent='Connected devices · '+found.length;const root=by('deviceCards');root.replaceChildren();
+ if(!found.length){root.textContent='No hardware MIDI devices detected.';return}
+ let synth=0;
+ for(const d of found){const card=document.createElement('section');const title=document.createElement('h2');title.textContent=d.name;card.append(title);const status=document.createElement('small');status.textContent='● Connected · MIDI hardware · card '+d.card;card.append(status);
+ const l=document.createElement('label');l.textContent='Device role';const sel=document.createElement('select');
+ for(const role of ['Unassigned','Synth A','Synth B','Keyboard','Mixer','MIDI controller','Clock source','Ignore'])sel.add(new Option(role,role));
+ let suggested='Unassigned';if(/felucca|fm-1|skiff|shrub/i.test(d.name)){suggested=['Synth A','Synth B'][synth++]||'Unassigned'}else if(/smc.mixer/i.test(d.name))suggested='Mixer';else if(/komplete|smk37/i.test(d.name))suggested='Keyboard';
+ sel.value=deviceRoles[d.key]||suggested;deviceRoles[d.key]=sel.value;sel.onchange=()=>{deviceRoles[d.key]=sel.value;by('globalStatus').textContent='Unsaved draft — hardware unchanged'};l.append(sel);card.append(l);root.append(card);
+ }
+}
 async function refresh(){
  if(busy||document.hidden)return;busy=true;
  try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error(r.status);
  const d=await r.json();document.getElementById('status').textContent='MIDI engine: '+d.host+' | Display: '+d.display;
- document.getElementById('devices').textContent=d.midi;by('dot').classList.toggle('ok',d.host==='active');
- }catch(e){by('dot').classList.remove('ok');document.getElementById('status').textContent='Dashboard connection unavailable';}
+ document.getElementById('devices').textContent=d.midi;renderDevices(d.midi);by('dot').classList.toggle('ok',d.host==='active');
+ }catch(e){by('dot').classList.remove('ok');deviceSignature=null;by('deviceCards').textContent='Connection unavailable';document.getElementById('status').textContent='Dashboard connection unavailable';}
  finally{busy=false;}
 }
 document.getElementById('refresh').onclick=refresh;
