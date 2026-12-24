@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.13)
+include($ENV{PICO_SDK_PATH}/external/pico_sdk_import.cmake)
+project(raspisync_pico C CXX ASM)
+pico_sdk_init()
+add_executable(RaspiSync-Pico main.c)
+target_link_libraries(RaspiSync-Pico pico_stdlib hardware_uart)
+pico_add_extra_outputs(RaspiSync-Pico)
