@@ -331,6 +331,41 @@ def render_idle(bpm,route,face):
 import queue, threading, re
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
+class EncoderPress:
+    """Emit exactly one action per physical press, even when held."""
+    HOLD_TIME = .7
+
+    def __init__(self, emit, clock=time.monotonic):
+        self.emit = emit
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.started = None
+        self.sent = False
+
+    def pressed(self):
+        with self.lock:
+            if self.started is None:
+                self.started = self.clock()
+                self.sent = False
+
+    def held(self):
+        with self.lock:
+            if (self.started is not None and not self.sent
+                    and self.clock()-self.started >= self.HOLD_TIME):
+                self.sent = True
+                self.emit('hold')
+
+    def released(self):
+        with self.lock:
+            if self.started is None:
+                return
+            if not self.sent:
+                # Fallback if release wins the race with gpiozero's hold worker.
+                self.emit('hold' if self.clock()-self.started >= self.HOLD_TIME else 'press')
+            self.started = None
+            self.sent = False
+
+
 class EncoderControl:
     OPTIONS = ('black', 'white', 'auto', 'themes', 'back')
     def __init__(self):
@@ -343,10 +378,14 @@ class EncoderControl:
         try:
             from gpiozero import RotaryEncoder, Button
             self.encoder = RotaryEncoder(17, 27, max_steps=0)
-            self.button = Button(18, pull_up=True, bounce_time=.06)
+            self.button = Button(18, pull_up=True, bounce_time=.06,
+                                 hold_time=EncoderPress.HOLD_TIME, hold_repeat=False)
             self.encoder.when_rotated_clockwise = lambda: self.events.put(1)
             self.encoder.when_rotated_counter_clockwise = lambda: self.events.put(-1)
-            self.button.when_pressed = lambda: self.events.put('press')
+            self.press_gesture = EncoderPress(self.events.put)
+            self.button.when_pressed = self.press_gesture.pressed
+            self.button.when_held = self.press_gesture.held
+            self.button.when_released = self.press_gesture.released
             self.thread = threading.Thread(target=self.run, daemon=True)
             self.thread.start()
             print('Encoder ready: A17 B27 SW18', flush=True)
@@ -390,7 +429,18 @@ class EncoderControl:
             except queue.Empty:
                 event = None
             try:
-                if event == 'press':
+                if event == 'hold':
+                    wake = time.monotonic() + 5
+                    if theme_menu is not None:
+                        # Changes are live; closing the theme submenu retains them.
+                        theme_menu = None
+                        selected = self.OPTIONS.index('themes')
+                        error = ''
+                    elif opened:
+                        opened = False
+                        error = ''
+                    # A hold on the dashboard has no transport/routing action.
+                elif event == 'press':
                     wake = time.monotonic() + 5
                     if not opened:
                         opened = True
@@ -472,7 +522,8 @@ def theme_menu_image(menu,error,primary):
         if i==index: d.rounded_rectangle((24,y-19,216,y+19),radius=8,outline=primary,fill=(20,28,32))
         d.text((120,y-7),label,font=MENU_SMALL,anchor='mm',fill=(225,230,235))
         d.text((120,y+7),value,font=MENU_FONT,anchor='mm',fill=primary if i==index else (140,150,155))
-    d.text((120,200),error or ('Turn: adjust / press: done' if edit else 'Turn: select / press: edit'),font=MENU_SMALL,anchor='mm',fill=primary)
+    d.text((120,190),error or ('Turn: adjust / press: done' if edit else 'Turn: select / press: edit'),font=MENU_SMALL,anchor='mm',fill=primary)
+    d.text((120,207),'Hold: back',font=MENU_SMALL,anchor='mm',fill=primary)
     return ImageChops.multiply(im,SCAN_MASK)
 
 def encoder_menu(view):
@@ -497,7 +548,8 @@ def main_menu_image(selected,target,route,error):
         if active:
             d.ellipse((34,y-3,40,y+3),fill=MINT)
     status=error or ('Routing: '+route.title() if route else 'No FM-1 routed')
-    d.text((120,203),status,font=MENU_SMALL,anchor='mm',fill=(255,150,140) if error else (133,189,195))
+    d.text((120,199),status,font=MENU_SMALL,anchor='mm',fill=(255,150,140) if error else (133,189,195))
+    d.text((120,214),'Hold: exit',font=MENU_SMALL,anchor='mm',fill=CYAN)
     return ImageChops.multiply(tint(im),SCAN_MASK)
 
 # Warm only the static ring frames; no per-frame blur or firmware theme fades.
