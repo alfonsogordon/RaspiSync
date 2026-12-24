@@ -975,7 +975,12 @@ class LiveControl:
             self.black_playing = playing
             if previous is None or previous == playing:
                 return
-            if time.monotonic()-self.last_transport_change < 1.25:
+            if playing == self.running:
+                return
+            # A real observed edge must not be silently lost in a long lockout.
+            # Keep the short echo guard used for standard realtime messages.
+            if time.monotonic()-self.last_transport_change < .30:
+                log('Skiff status edge inside echo guard:', playing)
                 return
             self.transport_locked(playing, 'Skiff play status')
 
@@ -1032,14 +1037,16 @@ class LiveControl:
                     # Start both devices on the same host beat, including a
                     # device that requested Start. Never forward incoming ticks.
                     self.active = {k:p for k,p in self.outputs.items() if self.send_rt(p, 'start')}
+                    log('Transport START destinations:', list(self.active), 'available:', list(self.outputs))
                     if not self.active:
                         self.transport_locked(False, 'no clock destinations')
                     else:
                         deadline = now
                         display_event('start', now)
                 if not self.running and was_running:
-                    for port in self.active.values():
-                        self.send_rt(port, 'stop')
+                    for port in self.outputs.values():
+                        if not self.send_rt(port, 'stop'):
+                            log('Transport STOP send failed')
                     self.active.clear()
                     display_event('stop', now)
                 was_running = self.running
