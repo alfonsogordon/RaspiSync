@@ -40,16 +40,39 @@ def scan_overlay(phase):
                fill=(strength//2,strength,strength))
     return im
 
+fast_pack = None
+
+# PERF_V1: Pillow packs RGB565 in native C; only composite the moving beam rows.
 def show(im):
-    im = ImageChops.add(im,scan_overlay(
-        scan_phase(time.monotonic())))
+    phase = scan_phase(time.monotonic())
+    y = phase * 4 - 8
+    top, bottom = max(0,y-8), min(240,y+9)
+    if top < bottom:
+        im = im.copy()
+        box = (0,top,240,bottom)
+        im.paste(ImageChops.add(im.crop(box),scan_overlay(phase).crop(box)),box)
+    # Pillow's BGR;16 raw mode is little-endian RGB565.
+    # Swap bytes for the GC9A01 wire format.
+    global fast_pack
+    if fast_pack is None:
+        try:
+            probe = Image.new('RGB',(3,1))
+            probe.putdata([(255,0,0),(0,255,0),(0,0,255)])
+            fast_pack = probe.tobytes('raw','BGR;16') == bytes.fromhex('00f8e0071f00')
+        except (ValueError, OSError):
+            fast_pack = False
+        print('RGB565 fast pack:',fast_pack,flush=True)
+    if fast_pack:
+        raw = im.tobytes('raw','BGR;16')
+        pixels = np.frombuffer(raw,dtype='<u2').byteswap().tobytes()
+    else:
+        rgb = np.asarray(im)
+        pixels = (RED565[rgb[:,:,0]] | GREEN565[rgb[:,:,1]] | BLUE565[rgb[:,:,2]]).astype('>u2',copy=False).tobytes()
     cmd(0x2a, [0,0,0,239])
     cmd(0x2b, [0,0,0,239])
     cmd(0x2c)
     dc.on()
-    rgb = np.asarray(im)
-    pixels = RED565[rgb[:,:,0]] | GREEN565[rgb[:,:,1]] | BLUE565[rgb[:,:,2]]
-    spi.writebytes2(pixels.astype('>u2',copy=False).tobytes())
+    spi.writebytes2(pixels)
 
 from functools import lru_cache
 from PIL import ImageChops
@@ -124,6 +147,7 @@ def crt_dashboard(label,route,playing,beat_index,offline,error):
     d.text((120,211),status,font=LABEL_FONT,anchor='mm',fill=AMBER if offline or error else PINK if playing else (112,145,163))
     return im
 
+@lru_cache(maxsize=96)
 def render_crt(bpm,route,playing,beat_index,step,offline,error):
     base = crt_dashboard(str(round(bpm)) if bpm is not None else '--',route,playing,beat_index,offline,error)
     ring = crt_ring(step,playing and beat_index==0)
@@ -262,6 +286,7 @@ def face_art(event,look,step,message):
 def idle_background():
     return ImageChops.add(BG.point(lambda p:p//2),crt_ring(-1).point(lambda p:p//2))
 
+@lru_cache(maxsize=96)
 def render_idle(bpm,route,face):
     im=ImageChops.add(idle_background(),face_art(*face))
     d=ImageDraw.Draw(im)
@@ -474,7 +499,7 @@ try:
         if now < next_frame:
             time.sleep(next_frame-now)
             now=time.monotonic()
-        next_frame=now+(FRAME_INTERVAL if playing else .05)
+        next_frame=max(next_frame+(FRAME_INTERVAL if playing else .05),now)
         while True:
             try:
                 kind, value = json.loads(sock.recv(1024))
