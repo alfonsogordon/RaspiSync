@@ -6,6 +6,8 @@ import types
 import unittest
 import json
 import threading
+import time
+import queue
 from pathlib import Path
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
@@ -63,6 +65,58 @@ class Tests(unittest.TestCase):
             m=fx.ThemeMenu()
             self.assertEqual(ns["encoder_menu"]((True,3,{"_fx_menu":m.view()},'',0)).size,(240,240))
             self.assertEqual(ns["encoder_menu"]((True,3,{"target":"black"},'',0)).size,(240,240))
+    def test_encoder_gestures(self):
+        ns=display_namespace()
+        t=[0.0]; events=[]
+        g=ns["EncoderPress"](events.append,lambda:t[0])
+        g.pressed(); t[0]=.2; g.released()
+        self.assertEqual(events,["press"])
+        t[0]=1; g.pressed(); t[0]=1.71; g.held(); g.held(); g.released()
+        self.assertEqual(events,["press","hold"])
+        t[0]=3; g.pressed(); t[0]=3.8; g.released(); g.held()
+        self.assertEqual(events,["press","hold","hold"])
+        # Delayed hold from prior gesture must not affect a new short click.
+        t[0]=4; g.pressed(); g.held(); t[0]=4.2; g.released()
+        self.assertEqual(events,["press","hold","hold","press"])
+
+    def test_encoder_navigation(self):
+        ns=display_namespace()
+        cls=ns["EncoderControl"]
+        c=cls.__new__(cls)
+        c.events=queue.Queue(); c.stop=threading.Event()
+        c.view=(False,0,{},"",0.0)
+        state={"target":"black","route":"black","bpm":120}
+        writes=[]
+        def request(path,data=None):
+            if data is not None:
+                writes.append(data.copy()); state.update(data)
+            return state.copy()
+        c.request=request
+        thread=threading.Thread(target=c.run,daemon=True);thread.start()
+        def step(event,condition):
+            c.events.put(event)
+            deadline=time.monotonic()+1
+            while time.monotonic()<deadline:
+                if condition(c.view): return
+                time.sleep(.005)
+            self.fail("Unexpected encoder state: "+repr(c.view))
+        try:
+            step("press",lambda v:v[0] and v[1]==0)
+            step(3,lambda v:v[1]==3)
+            step("press",lambda v:v[2].get("_fx_menu") is not None)
+            step("press",lambda v:v[2]["_fx_menu"][1])
+            step(1,lambda v:fx.read()["active"]=="green")
+            step("hold",lambda v:v[0] and v[1]==3 and v[2].get("_fx_menu") is None)
+            step("hold",lambda v:not v[0])
+            self.assertEqual(writes,[])
+            self.assertEqual(fx.read()["active"],"green")
+            step(2,lambda v:state["bpm"]==122)
+            step("press",lambda v:v[0] and v[1]==0)
+            step(1,lambda v:v[1]==1)
+            step("press",lambda v:not v[0] and state["target"]=="white")
+            self.assertEqual(writes,[{"bpm":122},{"target":"white"}])
+        finally:
+            c.stop.set();thread.join(timeout=1)
     def test_http(self):
         sys.path.insert(0,str(ROOT/"webconfig"))
         from server import Handler
