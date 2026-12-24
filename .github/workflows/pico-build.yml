@@ -11,17 +11,19 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install compiler
-        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib cmake ninja-build
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib cmake ninja-build libusb-1.0-0-dev pkg-config
       - name: Fetch Pico SDK
         run: git clone --depth 1 --branch 2.1.1 --recurse-submodules --shallow-submodules https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
       - name: Build RP2040 firmware
         run: |
           export PICO_SDK_PATH="$RUNNER_TEMP/pico-sdk"
-          cmake -S pico -B build-pico -G Ninja -DPICO_BOARD=pico -DPICO_NO_PICOTOOL=1
+          cmake -S pico -B build-pico -G Ninja -DPICO_BOARD=pico
           cmake --build build-pico
-      - uses: actions/upload-artifact@v4
+          find build-pico -name '*.uf2' -print
+          test -f build-pico/RaspiSync-Pico.uf2
+      - uses: actions/upload-artifact@v5
         with:
           name: RaspiSync-Pico
           path: build-pico/RaspiSync-Pico.uf2
