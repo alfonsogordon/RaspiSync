@@ -28,3 +28,8 @@ jobs:
           name: RaspiSync-Pico
           path: build-pico/RaspiSync-Pico.uf2
           if-no-files-found: error
+      - uses: actions/upload-artifact@v5
+        with:
+          name: RaspiSync-FlashDiag
+          path: build-pico/RaspiSync-FlashDiag.uf2
+          if-no-files-found: error
