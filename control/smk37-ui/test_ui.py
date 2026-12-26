@@ -124,6 +124,16 @@ class TestDisplay(unittest.TestCase):
                 frame=namespace['render_crt'](120,None,False,-1,-1,False,False,'SMK37','CUTOFF','off')
                 self.assertEqual(frame.size,(240,240))
                 options=namespace['EncoderControl'].OPTIONS
+                encoder=namespace['EncoderControl']
+                connected={'black':True,'white':False,'smk37':True}
+                visible=[options[i] for i in encoder.visible_indices(connected)]
+                self.assertIn('black',visible)
+                self.assertIn('smk37',visible)
+                self.assertNotIn('white',visible)
+                self.assertIn('auto',visible)
+                self.assertIn('off',visible)
+                self.assertEqual(options[encoder.normalize_selection(options.index('white'),connected)],'auto')
+                self.assertIn(options.index('white'),encoder.visible_indices(dict(connected,white=True)))
                 menu=namespace['encoder_menu']((True,options.index('off'),{'target':'off','keyboard':'SMK37','route':None},'',0))
                 self.assertEqual(menu.size,(240,240))
 if __name__=='__main__': unittest.main()
