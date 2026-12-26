@@ -41,9 +41,9 @@ case "$display_exec" in
 esac
 display_hash=$(git hash-object "$display")
 case "$display_hash" in
-    072ec05274ca2d426909e6ff0e853c6203323c7c) variant=themed ;;
-    b917ba0aac0e3483d6ed56084083ca4d3b247845) variant=crt ;;
-    0db526699eb587a6c15a6c14c1e472fcd86a1098) variant=basic ;;
+    072ec05274ca2d426909e6ff0e853c6203323c7c) variant=crt ;;
+    b917ba0aac0e3483d6ed56084083ca4d3b247845) variant=basic ;;
+    0db526699eb587a6c15a6c14c1e472fcd86a1098) variant=themed ;;
     *) echo "Unknown installed display blob: $display_hash. Nothing changed."; exit 1 ;;
 esac
 paths+=("$display"); sources+=("$ui/display-$variant.py"); services+=(raspisync-display.service); bases+=("$display_hash")
