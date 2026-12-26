@@ -165,7 +165,7 @@ def bpm_layer(label):
     return im
 
 def route_label(route,target):
-    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB'}.get(route,'NO FM-1')
+    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB','smk37':'SMK37 / SHRUB'}.get(route,'NO SYNTH')
 
 
 def keyboard_status(keyboard,layer):
@@ -375,7 +375,7 @@ class EncoderPress:
 
 
 class EncoderControl:
-    OPTIONS = ('black', 'white', 'auto', 'off', 'themes', 'back')
+    OPTIONS = ('black', 'white', 'smk37', 'auto', 'off', 'themes', 'back')
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
@@ -545,12 +545,12 @@ def main_menu_image(selected,target,route,error,keyboard=None):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
     d.text((120,32),(keyboard or 'KEYBOARD')+' TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','Auto','Off','Themes / FX','Back'))):
-        y=53+i*24
+    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Themes / FX','Back'))):
+        y=48+i*22
         chosen=i==selected
         active=target==key
         if chosen:
-            d.rounded_rectangle((32,y-11,208,y+11),radius=7,fill=(27,62,83),outline=CYAN,width=1)
+            d.rounded_rectangle((32,y-10,208,y+10),radius=7,fill=(27,62,83),outline=CYAN,width=1)
         colour=(245,249,250) if chosen else (174,191,195)
         d.text((120,y),label,font=MENU_FONT,anchor='mm',fill=colour)
         if active:
@@ -637,7 +637,7 @@ try:
                 bpm = value
                 last_state = now
             elif kind == 'route':
-                new_route = value if value in ('black','white') else None
+                new_route = value if value in ('black','white','smk37') else None
                 if new_route != route:
                     last_activity = now
                 route = new_route
