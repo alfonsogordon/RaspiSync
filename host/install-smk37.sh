@@ -3,7 +3,7 @@
 set -euo pipefail
 live=/opt/hostpi/hostpi.py
 backup="$live.pre-smk37"
-base_hash=b3679427a634f8a90bc0b5acf789ca106dd159d3
+base_hash=f50ae8d26f6e427b5276235369acc0b0d78953aa
 sudo -v
 
 replace_live() {
