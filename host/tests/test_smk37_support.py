@@ -1,0 +1,163 @@
+"""Hardware-free regression tests; use real mido when installed."""
+import importlib.util
+from pathlib import Path
+import sys
+import types
+import unittest
+from unittest.mock import patch
+
+try:
+    import mido
+except ModuleNotFoundError:
+    # Only the test runner uses this minimal MIDI message stand-in.
+    class Message:
+        def __init__(self, kind, **kwargs):
+            self.type = kind
+            if kind in ('note_on', 'note_off', 'control_change', 'pitchwheel',
+                        'aftertouch', 'polytouch'):
+                self.channel = 0
+            self.__dict__.update(kwargs)
+        def copy(self, **kwargs):
+            data = dict(self.__dict__)
+            kind = data.pop('type')
+            data.update(kwargs)
+            return Message(kind, **data)
+    mido = types.SimpleNamespace(Message=Message)
+    sys.modules['mido'] = mido
+
+spec = importlib.util.spec_from_file_location('hostpi', Path(__file__).resolve().parents[1] / 'hostpi.py')
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+
+class Port:
+    def __init__(self):
+        self.messages = []
+    def send(self, msg):
+        self.messages.append(msg)
+
+def cc(control, value, channel=0):
+    return mido.Message('control_change', channel=channel, control=control, value=value)
+
+class TestSMK37(unittest.TestCase):
+    def setUp(self):
+        self.fm = Port()
+        self.smc = Port()
+        with patch.object(host.Bridge, 'load_levels', return_value=[None]*6), \
+             patch.object(host.Bridge, 'load_led_profile', return_value={}), \
+             patch.object(host.Bridge, 'load_button_map', return_value={78: ('select', 2)}):
+            self.bridge = host.Bridge(self.fm, self.smc)
+        self.bridge.selected = 1
+
+    def test_detect_and_prefer_smk(self):
+        smk = 'M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0'
+        m32 = 'KOMPLETE KONTROL M32 MIDI 1'
+        self.assertEqual(host.keyboard_matches([m32, smk]), [smk])
+        self.assertEqual(host.keyboard_matches([m32]), [m32])
+        self.assertEqual(host.keyboard_matches(['Felucca MIDI', 'SINCO SMC-Mixer-Master']), [])
+
+    def test_selected_track_and_note_release(self):
+        self.bridge.keyboard(mido.Message('note_on', channel=0, note=60, velocity=91), 'smk37')
+        self.bridge.selected = 4
+        self.bridge.keyboard(mido.Message('note_off', channel=0, note=60, velocity=64), 'smk37')
+        self.assertEqual([x.channel for x in self.fm.messages], [1, 1])
+        self.assertEqual(self.fm.messages[0].velocity, 91)
+        self.bridge.keyboard(cc(1, 80), 'smk37')
+        self.bridge.keyboard(cc(64, 127), 'smk37')
+        self.bridge.release_keyboard_notes()
+        self.assertEqual(self.fm.messages[-1].value, 0)
+        self.assertEqual(self.fm.messages[-1].channel, 4)
+
+    def test_smk_no_accidental_knob_or_transport_mapping(self):
+        for control in (7, 11, 14, 21, 23, 74, 91):
+            self.bridge.keyboard(cc(control, 90), 'smk37')
+        self.bridge.keyboard(mido.Message('start'), 'smk37')
+        self.assertEqual(self.fm.messages, [])
+        self.bridge.keyboard(mido.Message('pitchwheel', pitch=1234), 'smk37')
+        self.assertEqual((self.fm.messages[0].channel, self.fm.messages[0].pitch), (1, 1234))
+
+    def test_shrub_and_m32_mapping(self):
+        shrub = host.ShrubKeyboard(self.fm)
+        shrub.send(mido.Message('note_on', channel=2, note=55, velocity=50), 'smk37')
+        shrub.send(cc(21, 80), 'smk37')
+        shrub.send(cc(14, 70), 'm32')
+        shrub.release()
+        self.assertEqual([(x.type, x.channel) for x in self.fm.messages],
+                         [('note_on', 0), ('control_change', 0), ('note_off', 0)])
+        self.assertEqual(self.fm.messages[1].control, 74)
+
+    def test_shift_cutoff_and_fx_independent(self):
+        b = self.bridge
+        b.mixer(cc(30, 25))
+        self.assertEqual([(x.control, x.value) for x in self.fm.messages], [(91,25),(94,4)])
+        self.fm.messages.clear()
+        st = b.cutoff_state()[0]
+        st.update(sound=(0, 0), param=144, target=80)
+        b.mixer(cc(58, 127))
+        for value in (20, 40, 81):
+            b.mixer(cc(30, value))
+        self.assertEqual(self.fm.messages, [])
+        b.mixer(cc(30, 90))
+        self.assertEqual([(x.channel,x.control,x.value) for x in self.fm.messages], [(0,74,90)])
+        b.mixer(cc(58, 0))
+        for value in (90, 70, 25):
+            b.mixer(cc(30, value))
+        self.assertEqual(len(self.fm.messages), 1)
+        b.mixer(cc(30, 30))
+        self.assertEqual([(x.control,x.value) for x in self.fm.messages[1:]], [(91,30),(94,4)])
+        b.mixer(cc(58, 127))
+        b.mixer(cc(30, 31))
+        self.assertEqual(len(self.fm.messages), 3)
+
+    def test_cutoff_requires_supported_engine_readback(self):
+        b = self.bridge
+        tracks = [(10, 0, 100, 0, 0)] * 6  # unsupported drums
+        b.cutoff_snapshot(tracks)
+        b.set_shift(True)
+        for value in (5, 65, 100):
+            b.mixer(cc(31, value))
+        self.assertEqual(self.fm.messages, [])
+        tracks[1] = (0, 2, 100, 0, 0)
+        b.cutoff_snapshot(tracks)
+        self.assertEqual(self.fm.messages[-1].type, 'sysex')
+        # track 2, parameter 144 encoded as 7-bit ID and high flag
+        raw = 8192 + 64
+        b.cutoff_reply(host.SKIFF_PREFIX + (31, 65, 16, raw & 127, raw >> 7))
+        self.fm.messages.clear()
+        for value in (5, 64, 80):
+            b.mixer(cc(31, value))
+        self.assertEqual([(x.channel, x.control, x.value) for x in self.fm.messages], [(1,74,80)])
+        tracks[1] = (10, 3, 100, 0, 0)
+        b.cutoff_snapshot(tracks)
+        b.mixer(cc(31, 90))
+        self.assertEqual(len(self.fm.messages), 1)
+
+    def test_m32_and_mixer_cutoff_pickup_independent(self):
+        b = self.bridge
+        st = b.cutoff_state()[0]
+        st.update(sound=(0,0), param=144, target=60)
+        for v in (20,60,70):
+            b.keyboard(cc(14,v))
+        b.set_shift(True)
+        for v in (10,70,80):
+            b.mixer(cc(30,v))
+        self.assertEqual([x.value for x in self.fm.messages], [70,80])
+        b.keyboard(cc(14,71))
+        self.assertEqual(len(self.fm.messages), 2)
+
+    def test_led_pulse_hold_and_disconnect_reset(self):
+        b = self.bridge
+        with patch.object(host.time, 'monotonic', return_value=10.0):
+            b.init_leds()
+            b.refresh_shift_led(10.1)
+            b.refresh_shift_led(10.7)
+            b.set_shift(True)
+            b.refresh_shift_led(13.0)
+            b.set_shift(False)
+            b.refresh_shift_led(10.7)
+        self.assertEqual([x.velocity for x in self.smc.messages if x.note == 86], [0,127,0,127,0,127])
+        b.set_shift(True)
+        b.reset_mixer_pickup()
+        self.assertFalse(b.shift_layer)
+
+if __name__ == '__main__':
+    unittest.main()

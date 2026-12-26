@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """HostPi v2.2-test - NI M32 + SMC-Mixer -> Skiff FM-1 USB MIDI bridge.
 
-M32 keys/knobs: channel 16 (AUTO CHANNEL) by default, exactly as working v0.4.
+M32 or SMK37 keys: selected track or channel 16 (AUTO CHANNEL) by default.
 SMC faders: 1-6 levels, 7 optional FX-layer filter, 8 software master.
 SMC CC20-25: track mute toggles. CC30-35: per-track FX sends.
 SMC channel-strip activity LEDs: MIDI note feedback from Skiff NOTES OUT ALL.
@@ -98,6 +98,37 @@ def choose(names, fragment):
     return matches[0]
 
 
+def keyboard_kind(name):
+    normalized = name.lower().replace('-', '').replace(' ', '')
+    if 'smk37' in normalized:
+        return 'smk37'
+    if 'kompletekontrolm32' in normalized:
+        return 'm32'
+    return None
+
+
+def keyboard_matches(names):
+    # Keep an already-open keyboard until unplugged; prefer SMK37 on a fresh scan.
+    smk = [name for name in names if keyboard_kind(name) == 'smk37']
+    return smk or [name for name in names if keyboard_kind(name) == 'm32']
+
+
+def smk37_expression(msg):
+    # The synth-mode and DAW-mode knob CCs differ and overlap the M32 map.
+    # Route performance messages only until the user explicitly maps other controls.
+    return (msg.type in ('note_on', 'note_off', 'pitchwheel', 'aftertouch', 'polytouch')
+            or (msg.type == 'control_change' and msg.control in (1, 64)))
+
+
+def pickup_state():
+    return dict(physical=None, active=False, sent=None)
+
+
+def pickup_crossed(previous, value, target):
+    return abs(value - target) <= 1 or (
+        previous is not None and min(previous, value) <= target <= max(previous, value))
+
+
 def find_hid():
     for item in glob.glob('/sys/class/hidraw/hidraw*'):
         try:
@@ -174,6 +205,10 @@ class Bridge:
         self.fx = 127
         self.fx_sends = [127] * 6
         self.fx_touched = [False] * 6
+        self.fx_pickup = [pickup_state() for _ in range(6)]
+        self.shift_layer = False
+        self.shift_pulse_next = 0.0
+        self.shift_pulse_on = False
         self.fx_sent = [None] * 6
         self.fx_global_touched = False
         self.active_notes = [set() for _ in range(6)]
@@ -190,6 +225,9 @@ class Bridge:
         self.transport_playing = None  # state is unknown until realtime transport received
         self.led_cache = {}
         self.led_profile = self.load_led_profile()
+        # Existing Shift mapping is note 86; respect configured overrides.
+        if 'shift' not in self.led_profile and 86 not in self.led_profile.values():
+            self.led_profile['shift'] = 86
         self.button_map = self.load_button_map()
         self.filter_position = None
         self.filter_active = False
@@ -485,6 +523,47 @@ class Bridge:
             for key in self.led_profile:
                 self.led(key, False, True)
             self.sync_leds(True)
+            self.shift_pulse_next = 0.0
+            self.refresh_shift_led()
+
+    def refresh_shift_led(self, now=None):
+        # The mixer is verified for binary LED messages, not variable brightness.
+        # A slow pulse (one update per 0.65 s) is nonblocking and MIDI-light.
+        if not LED_ENABLED or self.smc_out is None:
+            return
+        now = time.monotonic() if now is None else now
+        if self.shift_layer:
+            self.led('shift', True)
+        elif now >= self.shift_pulse_next:
+            self.shift_pulse_on = not self.shift_pulse_on
+            self.led('shift', self.shift_pulse_on)
+            self.shift_pulse_next = now + 0.65
+
+    def set_shift(self, held):
+        if self.shift_layer == held:
+            return
+        self.shift_layer = held
+        # Moving the shared physical knobs in one layer invalidates their
+        # previous positions in the other layer; each must reacquire its target.
+        self.fx_pickup = [pickup_state() for _ in range(6)]
+        for st in self.cutoff_state():
+            st['pickup']['smc'] = pickup_state()
+        self.shift_pulse_on = False
+        self.shift_pulse_next = 0.0
+        if not held:
+            self.led('shift', False)
+            self.shift_pulse_next = time.monotonic() + 0.65
+        else:
+            self.refresh_shift_led()
+        log('Shift', held)
+
+    def reset_mixer_pickup(self):
+        self.shift_layer = False
+        self.shift_pulse_on = False
+        self.shift_pulse_next = 0.0
+        self.fx_pickup = [pickup_state() for _ in range(6)]
+        for st in self.cutoff_state():
+            st['pickup']['smc'] = pickup_state()
 
     def close_leds(self):
         self.release_keyboard_notes()
@@ -514,7 +593,7 @@ class Bridge:
     def cutoff_state(self):
         if not hasattr(self, 'cutoff_pickup'):
             self.cutoff_pickup = [dict(sound=None, param=None, target=None,
-                                       physical=None, active=False, sent=None,
+                                       pickup={k: pickup_state() for k in ('m32', 'smc')},
                                        moved=0.0) for _ in range(6)]
         return self.cutoff_pickup
 
@@ -527,8 +606,9 @@ class Bridge:
             st = self.cutoff_state()[i]
             sound = tuple(track[:2])
             if st['sound'] != sound:
-                st.update(sound=sound, param=None, target=None, active=False,
-                          physical=None, sent=None, moved=0.0, query_logged=False)
+                st.update(sound=sound, param=None, target=None,
+                          pickup={k: pickup_state() for k in ('m32', 'smc')},
+                          moved=0.0, query_logged=False)
             slot = slots.get(sound[0])
             if slot is None:
                 if not st.get('query_logged'):
@@ -562,42 +642,42 @@ class Bridge:
             return
         if st['target'] != target:
             log('Cutoff readback', i+1, 'raw', raw, 'target', target)
-            st.update(target=target, active=False, physical=None, sent=None)
+            st.update(target=target, pickup={k: pickup_state() for k in ('m32', 'smc')})
 
-    def cutoff_knob(self, i, value):
+    def cutoff_knob(self, i, value, source='m32'):
         st = self.cutoff_state()[i]
-        prev = st['physical']
-        now = time.monotonic()
-        if now - st.get('diag_time', 0) > 0.5:
-            log('M32 cutoff knob', i+1, value, 'target', st['target'], 'active', st['active'])
-            st['diag_time'] = now
-        if prev == value:
+        state = st['pickup'][source]
+        prev = state['physical']
+        state['physical'] = value
+        # Only send cutoff when the existing engine-specific Skiff readback
+        # identified a supported parameter and provided a real target.
+        if st['target'] is None or prev == value or (source == 'm32' and prev is None):
             return
-        st['physical'] = value
-        if st['target'] is None or prev is None:
-            return
-        if not st['active']:
+        if not state['active']:
             target = st['target']
-            # Accept single-step crossings; jitter away from target cannot engage.
-            if not (min(prev, value) <= target <= max(prev, value)
-                    or abs(value - target) <= 1):
+            if not pickup_crossed(prev, value, target):
                 return
-            st['active'] = True
-            st['sent'] = target
-            log('M32 cutoff pickup', i + 1, target)
+            state.update(active=True, sent=target)
+            log(source, 'cutoff pickup', i + 1, target)
             return
-        if st['sent'] is not None and abs(value - st['sent']) < 2 and value not in (0,127):
+        if state['sent'] is not None and abs(value - state['sent']) < 2 and value not in (0, 127):
             return
-        if st['sent'] == value:
+        if state['sent'] == value:
             return
         self.cc(i, 74, value)
-        st.update(sent=value, target=value, moved=time.monotonic())
+        state['sent'] = value
+        st.update(target=value, moved=time.monotonic())
+        # Another physical controller must reacquire the now-changed target.
+        for other in st['pickup']:
+            if other != source:
+                st['pickup'][other] = pickup_state()
 
-    def keyboard(self, msg):
-        # Remember the *original* channel for every Note On, even if the
-        # physical Select changes before the matching Note Off arrives.
+    def keyboard(self, msg, kind='m32'):
+        # Remember the original channel for matching Note Off even after selection.
+        if kind == 'smk37' and not smk37_expression(msg):
+            return
         channel = self.keyboard_channel(msg)
-        if msg.type == 'control_change' and 14 <= msg.control <= 21:
+        if kind == 'm32' and msg.type == 'control_change' and 14 <= msg.control <= 21:
             if msg.control <= 19:
                 self.cutoff_knob(msg.control - 14, msg.value)
             return
@@ -630,7 +710,7 @@ class Bridge:
             out = msg.copy(channel=channel) if hasattr(msg, 'channel') else msg
             self.fm.send(out)
         if VERBOSE and msg.type in ('note_on', 'note_off'):
-            log('M32:', msg, '->', out)
+            log(kind.upper() + ':', msg, '->', out)
 
     def mixer(self, msg):
         if msg.type != 'control_change' or not MIXER_ENABLED:
@@ -639,13 +719,11 @@ class Bridge:
             return
         cc, val = msg.control, msg.value
         if cc == 58:
-            self.shift_layer = val >= 64
-            self.led_profile['shift'] = 86
-            self.led('shift', self.shift_layer)
-            log('Shift', self.shift_layer)
+            self.set_shift(val >= 64)
             return
-        if getattr(self, 'shift_layer', False) and 30 <= cc <= 35:
-            return  # Reserved for verified bipolar insert control.
+        if self.shift_layer and 30 <= cc <= 35:
+            self.cutoff_knob(cc - 30, val, 'smc')
+            return
         if 40 <= cc <= 45:
             i = cc - 40
             # If Skiff has an authoritative level, the first physical movement
@@ -672,6 +750,19 @@ class Bridge:
                 log('SMC fader', i + 1, 'level', val, 'muted', self.muted[i])
         elif 30 <= cc <= 35:
             i = cc - 30
+            state = self.fx_pickup[i]
+            previous = state['physical']
+            state['physical'] = val
+            if not state['active']:
+                # No authoritative FX readback exists: preserve first-touch
+                # behavior for unknown sends, then use the last commanded value.
+                if self.fx_touched[i]:
+                    target = self.fx_sends[i]
+                    if not pickup_crossed(previous, val, target):
+                        return
+                    state['active'] = True
+                    return
+                state['active'] = True
             self.fx_sends[i] = val
             self.fx_touched[i] = True
             self.update_fx()
@@ -743,7 +834,7 @@ class Bridge:
                     self.release_keyboard_notes()
                 self.selected = idx
                 self.sync_leds()
-                log('SMC SELECT track', idx + 1, '(M32 routed, LED updated)')
+                log('SMC SELECT track', idx + 1, '(keyboard routed, LED updated)')
             return
         if 20 <= cc <= 25 and MUTES_ENABLED:
             idx = cc - 20
@@ -813,7 +904,9 @@ class ShrubKeyboard:
         self.held = set()
         self.sustain = False
 
-    def send(self, msg):
+    def send(self, msg, kind='m32'):
+        if kind == 'smk37' and not smk37_expression(msg):
+            return
         if msg.type in ('note_on', 'note_off'):
             note = msg.note
             if msg.type == 'note_on' and msg.velocity:
@@ -1154,13 +1247,13 @@ def connect_and_run(control):
     last_scan = -10
     last_display_activity = -10
     discovered = {}
-    log('RaspiSync v2.30 | Shrub knob mapping and CRT idle activity')
+    log('RaspiSync | SMK37 / M32 routing, Shift cutoff and LED pulse')
     specs = {
         'fm': ('Felucca MIDI', False),
         'fm_in': ('Felucca MIDI', True),
         'shrub': ('M-VAVE FM-1', False),
         'shrub_in': ('M-VAVE FM-1', True),
-        'kb': ('KOMPLETE KONTROL M32', True),
+        'kb': (None, True),  # selected from supported keyboard names
         'smc': ('SINCO SMC-Mixer-Master', True),
         'smc_out': ('SINCO SMC-Mixer-Master', False),
     }
@@ -1195,11 +1288,13 @@ def connect_and_run(control):
             bridge.keyboard_held.clear()
             bridge.keyboard_sustain.clear()
             bridge.last_hid = None
+            for st in bridge.cutoff_state():
+                st['pickup']['m32'] = pickup_state()
             if hid is not None:
                 os.close(hid)
                 hid = None
         if bridge and key in ('smc', 'smc_out'):
-            bridge.shift_layer = False
+            bridge.reset_mixer_pickup()
             bridge.button_down.clear()
             bridge.filter_test_previous = None
             bridge.smc_out = None
@@ -1234,7 +1329,7 @@ def connect_and_run(control):
                     if key in ports and ports[key][0] not in names:
                         detach(key)
                     if key not in ports:
-                        matches = [n for n in names if fragment.lower() in n.lower()]
+                        matches = keyboard_matches(names) if key == 'kb' else [n for n in names if fragment.lower() in n.lower()]
                         if len(matches) == 1:
                             try:
                                 port = (mido.open_input if is_input else mido.open_output)(matches[0])
@@ -1261,11 +1356,12 @@ def connect_and_run(control):
                             bridge.feedback_cache.clear()
                             bridge.pickup_last = [None]*6
                             bridge.pickup_done = [False]*6
+                            bridge.reset_mixer_pickup()
                             bridge.init_leds()
                             for i, level in enumerate(bridge.levels):
                                 if level is not None:
                                     bridge.live_pickup_feedback(i, level)
-                if HID_ENABLED and 'kb' in ports and hid is None:
+                if HID_ENABLED and 'kb' in ports and keyboard_kind(ports['kb'][0]) == 'm32' and hid is None:
                     path = find_hid()
                     if path:
                         try:
@@ -1295,6 +1391,9 @@ def connect_and_run(control):
                             if now-last_display_activity >= .25:
                                 display_event('activity', now)
                                 last_display_activity = now
+                        kind = keyboard_kind(ports[key][0]) if key == 'kb' else None
+                        if kind == 'smk37' and not smk37_expression(msg):
+                            continue
                         if control.transport_message(key, msg):
                             continue
                         if key == 'shrub_in':
@@ -1305,9 +1404,9 @@ def connect_and_run(control):
                                 control.observe_black(bool(d[5]))
                         if key == 'kb':
                             if route == 'black' and bridge:
-                                bridge.keyboard(msg)
+                                bridge.keyboard(msg, kind)
                             elif route == 'white' and shrub:
-                                shrub.send(msg)
+                                shrub.send(msg, kind)
                         elif bridge:
                             {'smc': bridge.mixer, 'fm_in': bridge.from_skiff}[key](msg)
                     except (OSError, RuntimeError) as exc:
@@ -1323,6 +1422,7 @@ def connect_and_run(control):
                         bridge.sync_leds()
                     bridge.poll_snapshot()
                     bridge.refresh_activity()
+                    bridge.refresh_shift_led()
                     bridge.save_levels()
                 except (OSError, RuntimeError) as exc:
                     log('MIDI maintenance retry:', exc)
