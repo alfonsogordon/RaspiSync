@@ -376,6 +376,15 @@ class EncoderPress:
 
 class EncoderControl:
     OPTIONS = ('black', 'white', 'smk37', 'auto', 'off', 'themes', 'back')
+    @classmethod
+    def visible_indices(cls, state):
+        return tuple(i for i, key in enumerate(cls.OPTIONS)
+                     if key not in ('black','white','smk37') or bool(state.get(key)))
+
+    @classmethod
+    def normalize_selection(cls, selected, state):
+        return selected if selected in cls.visible_indices(state) else cls.OPTIONS.index('auto')
+
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
@@ -455,7 +464,7 @@ class EncoderControl:
                         error = ''
                         try:
                             state = self.request('/api/state')
-                            selected = self.OPTIONS.index(state['target'])
+                            selected = self.normalize_selection(self.OPTIONS.index(state['target']), state)
                         except Exception:
                             state = {}; selected = self.OPTIONS.index('themes')
                         last_refresh = time.monotonic()
@@ -469,7 +478,7 @@ class EncoderControl:
                         opened = False
                         error = ''
                     else:
-                        state = self.request('/api/control', {'target':self.OPTIONS[selected]})
+                        state = self.request('/api/control', {'target':self.OPTIONS[self.normalize_selection(selected,state)]})
                         opened = False
                         error = ''
                 elif isinstance(event, int):
@@ -488,7 +497,8 @@ class EncoderControl:
                         if delta: theme_menu.rotate(delta)
                         error=''
                     elif opened:
-                        selected = (selected + delta) % len(self.OPTIONS)
+                        visible = self.visible_indices(state)
+                        selected = visible[(visible.index(self.normalize_selection(selected,state)) + delta) % len(visible)]
                         error = ''
                     elif delta:
                         wake = time.monotonic() + 5
@@ -506,6 +516,7 @@ class EncoderControl:
                 print('Encoder control:', exc, flush=True)
                 if opened:
                     last_refresh = time.monotonic()
+            selected = self.normalize_selection(selected,state)
             self.view = (opened, selected, dict(state, _fx_menu=theme_menu.view() if theme_menu else None), error, wake)
 
     def close(self):
@@ -538,15 +549,18 @@ def encoder_menu(view):
     opened, selected, state, error, wake = view
     if state.get('_fx_menu') is not None:
         return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'])
-    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'))
+    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'),EncoderControl.visible_indices(state))
 
 @lru_cache(maxsize=24)
-def main_menu_image(selected,target,route,error,keyboard=None):
+def main_menu_image(selected,target,route,error,keyboard=None,visible=None):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
     d.text((120,32),(keyboard or 'KEYBOARD')+' TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Themes / FX','Back'))):
-        y=48+i*22
+    labels=('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Themes / FX','Back')
+    visible=visible if visible is not None else EncoderControl.visible_indices({})
+    for row,i in enumerate(visible):
+        key,label=EncoderControl.OPTIONS[i],labels[i]
+        y=120+(row-(len(visible)-1)/2)*22
         chosen=i==selected
         active=target==key
         if chosen:
@@ -681,7 +695,7 @@ try:
         if menu_view[0]:
             last_activity = now
             idle_face.reset()
-            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), menu_view[3], menu_view[2].get('_fx_menu'))
+            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3], menu_view[2].get('_fx_menu'))
             if (menu_state, scan_phase(now)) != previous:
                 show(encoder_menu(menu_view))
                 previous = (menu_state, scan_phase(now))
