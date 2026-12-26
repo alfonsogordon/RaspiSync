@@ -1,0 +1,535 @@
+{
+  "firmware": "SMC-Mixer_012",
+  "active_preset": 1,
+  "verified_double_read": true,
+  "verified_scope": "active slot and all preset bytes",
+  "buttons": [
+    {
+      "index": 0,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 48,
+      "data": 20,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 1,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 49,
+      "data": 70,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 2,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 50,
+      "data": 36,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 3,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 51,
+      "data": 76,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 4,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 52,
+      "data": 21,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 5,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 53,
+      "data": 71,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 6,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 54,
+      "data": 37,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 7,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 55,
+      "data": 77,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 8,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 56,
+      "data": 22,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 9,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 57,
+      "data": 72,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 10,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 58,
+      "data": 38,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 11,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 59,
+      "data": 78,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 12,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 60,
+      "data": 23,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 13,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 61,
+      "data": 73,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 14,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 62,
+      "data": 39,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 15,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 63,
+      "data": 79,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 16,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 64,
+      "data": 24,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 17,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 65,
+      "data": 74,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 18,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 66,
+      "data": 40,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 19,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 67,
+      "data": 80,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 20,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 68,
+      "data": 25,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 21,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 69,
+      "data": 75,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 22,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 70,
+      "data": 41,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 23,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 71,
+      "data": 81,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 24,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 72,
+      "data": 26,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 25,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 73,
+      "data": 34,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 26,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 74,
+      "data": 42,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 27,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 75,
+      "data": 51,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 28,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 76,
+      "data": 27,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 29,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 77,
+      "data": 35,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 30,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 78,
+      "data": 43,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 31,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 79,
+      "data": 51,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 32,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 80,
+      "data": 52,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 33,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 81,
+      "data": 53,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 34,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 82,
+      "data": 54,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 35,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 83,
+      "data": 55,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 36,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 84,
+      "data": 56,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 37,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 85,
+      "data": 57,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 38,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 86,
+      "data": 58,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 39,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 87,
+      "data": 59,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 40,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 88,
+      "data": 60,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 41,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 89,
+      "data": 61,
+      "off": 0,
+      "on": 127
+    },
+    {
+      "index": 42,
+      "mode": 2,
+      "channel": 1,
+      "led_note": 90,
+      "data": 62,
+      "off": 0,
+      "on": 127
+    }
+  ],
+  "knobs": [
+    {
+      "index": 1,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 30,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 2,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 31,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 3,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 32,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 4,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 33,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 5,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 34,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 6,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 35,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 7,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 36,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 8,
+      "mode": 0,
+      "curve": 2,
+      "channel": 1,
+      "data": 37,
+      "minimum": 0,
+      "maximum": 127
+    }
+  ],
+  "faders": [
+    {
+      "index": 1,
+      "mode": 0,
+      "channel": 1,
+      "data": 40,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 2,
+      "mode": 0,
+      "channel": 1,
+      "data": 41,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 3,
+      "mode": 0,
+      "channel": 1,
+      "data": 42,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 4,
+      "mode": 0,
+      "channel": 1,
+      "data": 43,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 5,
+      "mode": 0,
+      "channel": 1,
+      "data": 44,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 6,
+      "mode": 0,
+      "channel": 1,
+      "data": 45,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 7,
+      "mode": 0,
+      "channel": 1,
+      "data": 46,
+      "minimum": 0,
+      "maximum": 127
+    },
+    {
+      "index": 8,
+      "mode": 0,
+      "channel": 1,
+      "data": 47,
+      "minimum": 0,
+      "maximum": 127
+    }
+  ]
+}
