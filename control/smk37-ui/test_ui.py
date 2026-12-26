@@ -10,7 +10,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0,str(ROOT/'host/tests'))
-from test_smk37_support import host, Port
+from test_smk37_support import host, Port, mido, cc
 
 def load(path,name):
     spec=importlib.util.spec_from_file_location(name,path)
@@ -36,6 +36,45 @@ class TestRouterUI(unittest.TestCase):
         finally:
             c.close()
 
+    def test_smk37_return_and_clock(self):
+        import time
+        c=host.LiveControl()
+        p=Port()
+        try:
+            c.add_output('smk37', p)
+            self.assertTrue(c.snapshot()['smk37'])
+            self.assertEqual(c.select_route(False,False,True),'smk37')
+            c.set_controls({'target':'smk37','bpm':120})
+            self.assertEqual(c.select_route(True,True,True),'smk37')
+            self.assertIsNone(c.select_route(True,True,False))
+            c.set_controls({'running':True})
+            deadline=time.monotonic()+1
+            while time.monotonic()<deadline and not any(m.type=='clock' for m in p.messages):
+                time.sleep(.01)
+            c.set_controls({'running':False})
+            deadline=time.monotonic()+1
+            while time.monotonic()<deadline and not any(m.type=='stop' for m in p.messages):
+                time.sleep(.01)
+            self.assertIn('start',[m.type for m in p.messages])
+            self.assertIn('clock',[m.type for m in p.messages])
+            self.assertIn('stop',[m.type for m in p.messages])
+            c.remove_output('smk37')
+            self.assertFalse(c.snapshot()['smk37'])
+        finally:
+            c.close()
+
+    def test_exact_return_port_and_note_release(self):
+        smk='M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0'
+        self.assertEqual(host.smk37_return_matches(['FM-1',smk],smk),[smk])
+        self.assertEqual(host.smk37_return_matches(['FM-1',smk],'M32'),[])
+        self.assertEqual(host.smk37_return_matches([smk.replace('20:0','22:0')],smk),[])
+        p=Port(); dest=host.ShrubKeyboard(p)
+        dest.send(mido.Message('note_on',channel=0,note=60,velocity=100),'smk37')
+        dest.send(cc(64,127),'smk37')
+        dest.release()
+        self.assertEqual([m.type for m in p.messages],['note_on','control_change','note_off','control_change'])
+        self.assertEqual(p.messages[-1].value,0)
+
     def test_ap_proxy_and_host_token(self):
         c=host.LiveControl()
         try:
@@ -51,6 +90,8 @@ class TestRouterUI(unittest.TestCase):
                 self.assertIsNone(c.select_route(True,True))
                 self.assertEqual(basic.host_keyboard_route('black')['target'],'black')
                 self.assertEqual(c.select_route(True,True),'black')
+                self.assertEqual(basic.host_keyboard_route('smk37')['target'],'smk37')
+                self.assertEqual(c.select_route(True,True,True),'smk37')
         finally:
             c.close()
 
@@ -76,6 +117,8 @@ class TestDisplay(unittest.TestCase):
                 with patch.dict(sys.modules,fake):
                     exec(compile(source,name,'exec'),namespace)
                 self.assertIn('off',namespace['EncoderControl'].OPTIONS)
+                self.assertIn('smk37',namespace['EncoderControl'].OPTIONS)
+                self.assertEqual(namespace['route_label']('smk37','smk37'),'SMK37 / SHRUB')
                 self.assertEqual(namespace['route_label'](None,'off'),'ROUTING OFF')
                 self.assertEqual(namespace['keyboard_status']('SMK37','CUTOFF'),'SMK37 / CUTOFF')
                 frame=namespace['render_crt'](120,None,False,-1,-1,False,False,'SMK37','CUTOFF','off')
