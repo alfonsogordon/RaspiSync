@@ -1,0 +1,56 @@
+ExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -u /opt/raspisync-display/gc9a01_live_neon.py ; ignore_errors=no ; start_time=[Sat 2026-12-26 23:45:20 GMT] ; stop_time=[n/a] ; pid=1913 ; code=(null) ; status=0/0 }
+56d327929d8e0d45f414231f9beffb959a085370
+cb32429ad1b48a45afb71f127e31ec6e987cb7c7
+{
+  "active": "chaos",
+  "profiles": {
+    "chaos": {
+      "primary": "#28e6ff",
+      "secondary": "#ff28a0",
+      "color_speed": 2,
+      "glitch_rate": 4,
+      "glitch_power": 3,
+      "scan_strength": 3,
+      "scan_speed": 3,
+      "play_eyes": false,
+      "idle_face": true,
+      "gradient": true
+    },
+    "green": {
+      "primary": "#45ff83",
+      "secondary": "#b4ffb0",
+      "color_speed": 2,
+      "glitch_rate": 2,
+      "glitch_power": 3,
+      "scan_strength": 3,
+      "scan_speed": 3,
+      "play_eyes": false,
+      "idle_face": true,
+      "gradient": true
+    },
+    "amber": {
+      "primary": "#ffaf1e",
+      "secondary": "#ffe5a0",
+      "color_speed": 2,
+      "glitch_rate": 2,
+      "glitch_power": 3,
+      "scan_strength": 3,
+      "scan_speed": 3,
+      "play_eyes": false,
+      "idle_face": true,
+      "gradient": true
+    },
+    "neon": {
+      "primary": "#9a46ff",
+      "secondary": "#24f6ed",
+      "color_speed": 2,
+      "glitch_rate": 2,
+      "glitch_power": 3,
+      "scan_strength": 3,
+      "scan_speed": 3,
+      "play_eyes": false,
+      "idle_face": true,
+      "gradient": true
+    }
+  }
+}
