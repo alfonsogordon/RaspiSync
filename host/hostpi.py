@@ -954,8 +954,8 @@ small{display:block;color:#9ca8b5;margin-top:12px}#error{color:#ffb2a8;min-heigh
 </style><main><h1>RaspiSync</h1><p>Temporary encoder &amp; USB MIDI clock</p>
 <section><h2>Keyboard destination</h2><div class="row">
 <button data-target="black">Black / Skiff</button><button data-target="white">White / Shrub</button></div>
-<div class="row" style="margin-top:10px"><button data-target="auto">Auto</button></div>
-<small id="devices">Connecting…</small><small id="route"></small>
+<div class="row" style="margin-top:10px"><button data-target="auto">Auto</button><button data-target="off">Off</button></div>
+<small id="devices">Connecting…</small><small id="route"></small><small id="layer"></small>
 <small>Mixer stays on Black (Skiff).</small></section>
 <section><h2>Master tempo</h2><div class="row"><button id="minus" aria-label="Decrease BPM">−</button><div id="bpm">120</div><button id="plus" aria-label="Increase BPM">+</button></div>
 <small style="text-align:center;margin:0 0 20px">BPM · 24 PPQN USB MIDI</small>
@@ -967,7 +967,8 @@ const el=id=>document.getElementById(id);
 function render(s){state=s;el('bpm').textContent=s.bpm;
  document.querySelectorAll('[data-target]').forEach(b=>{b.classList.toggle('active',b.dataset.target===s.target);b.disabled=pending;});
  el('devices').textContent='Black: '+(s.black?'connected':'offline')+' · White: '+(s.white?'connected':'offline');
- el('route').textContent='Keyboard → '+(s.route||'not connected');
+ el('route').textContent=(s.keyboard||'No keyboard')+' → '+(s.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub'}[s.route]||'No FM-1'));
+ el('layer').textContent='Mixer knobs: '+(s.mixer_layer||'Unavailable');
  el('start').classList.toggle('active',s.running);el('start').disabled=pending||s.running||(!s.black&&!s.white);
  el('stop').disabled=pending||!s.running;
  el('minus').disabled=pending||s.bpm<=30;el('plus').disabled=pending||s.bpm>=300;
@@ -978,7 +979,7 @@ async function command(data){if(pending)return;pending=true;try{const r=await fe
 document.querySelectorAll('[data-target]').forEach(b=>b.onclick=()=>command({target:b.dataset.target}));
 el('minus').onclick=()=>state&&command({bpm:Math.max(30,state.bpm-1)});el('plus').onclick=()=>state&&command({bpm:Math.min(300,state.bpm+1)});
 el('start').onclick=()=>command({running:true});el('stop').onclick=()=>command({running:false});
-refresh();setInterval(refresh,1000);
+refresh();setInterval(refresh,500);
 </script></html>"""
 
 
@@ -988,6 +989,8 @@ class LiveControl:
         self.cv = threading.Condition()
         self.target = 'auto'
         self.route = None
+        self.keyboard = None
+        self.mixer_layer = None
         self.bpm = 120
         self.running = False
         self.last_transport_change = float('-inf')
@@ -1002,6 +1005,7 @@ class LiveControl:
 
     def snapshot_locked(self):
         return {'target': self.target, 'route': self.route, 'bpm': self.bpm,
+                'keyboard': self.keyboard, 'mixer_layer': self.mixer_layer,
                 'running': self.running, 'black': 'black' in self.outputs,
                 'white': 'white' in self.outputs, 'clock_targets': list(self.active)}
 
@@ -1012,7 +1016,7 @@ class LiveControl:
     def set_controls(self, data):
         if not isinstance(data, dict) or not data or set(data)-{'target', 'bpm', 'running'}:
             raise ValueError('Invalid control request')
-        if 'target' in data and data['target'] not in ('auto', 'black', 'white'):
+        if 'target' in data and data['target'] not in ('auto', 'black', 'white', 'off'):
             raise ValueError('Invalid keyboard destination')
         if 'bpm' in data and (type(data['bpm']) is not int or not 30 <= data['bpm'] <= 300):
             raise ValueError('BPM must be 30–300')
@@ -1084,6 +1088,8 @@ class LiveControl:
     def select_route(self, black, white):
         with self.cv:
             target = self.target
+        if target == 'off':
+            return None
         if target == 'auto':
             return 'black' if black else 'white' if white else None
         return target if (black if target == 'black' else white) else None
@@ -1092,6 +1098,13 @@ class LiveControl:
         with self.cv:
             self.route = route
             display_event('route', route)
+
+    def report_ui(self, keyboard, mixer_layer):
+        # Called by the router on changes and a low-rate heartbeat, not the clock worker.
+        with self.cv:
+            self.keyboard, self.mixer_layer = keyboard, mixer_layer
+            status = {'keyboard': keyboard, 'mixer_layer': mixer_layer, 'target': self.target}
+        display_event('keyboard_ui', status)
 
     def add_output(self, key, port):
         with self.cv:
@@ -1253,6 +1266,8 @@ def connect_and_run(control):
     hid = None
     last_scan = -10
     last_display_activity = -10
+    last_ui = -10
+    last_ui_state = None
     discovered = {}
     log('RaspiSync | SMK37 / M32 routing, Shift cutoff and LED pulse')
     specs = {
@@ -1434,6 +1449,12 @@ def connect_and_run(control):
                 except (OSError, RuntimeError) as exc:
                     log('MIDI maintenance retry:', exc)
                     last_scan = -10
+            keyboard = {'smk37': 'SMK37', 'm32': 'M32'}.get(keyboard_kind(ports['kb'][0])) if 'kb' in ports else None
+            layer = ('CUTOFF' if bridge.shift_layer else 'FX') if bridge and 'smc' in ports else None
+            ui_state = (keyboard, layer, route)
+            if ui_state != last_ui_state or now-last_ui >= .5:
+                control.report_ui(keyboard, layer)
+                last_ui_state, last_ui = ui_state, now
             if hid is not None:
                 try:
                     ready, _, _ = select.select([hid], [], [], 0)
@@ -1457,6 +1478,7 @@ def connect_and_run(control):
         for key in list(ports):
             detach(key)
         control.report_route(None)
+        control.report_ui(None, None)
         if hid is not None:
             os.close(hid)
 
