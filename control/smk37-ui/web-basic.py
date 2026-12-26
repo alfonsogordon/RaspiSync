@@ -52,8 +52,8 @@ body.multicolor #globalStatus{color:#ffd18a}
 <section data-tab="Clock"><details open><summary>Clock &amp; sync</summary><label>Clock source <select id="clock"><option>Internal</option><option>MIDI</option><option>Pico analogue</option></select></label><label>BPM <input id="bpm" type="number" min="20" max="300" value="120"></label><label>Analogue PPQN <select id="ppqn"><option>1</option><option>2</option><option>4</option><option>24</option></select></label><small>Draft settings only. Pico not required.</small></details></section>
 <div id="roles" hidden></div>
 <section data-tab="Routing"><h2>Live keyboard routing</h2>
-<label>Destination <select id="liveRoute" disabled><option value="auto">Auto</option><option value="black">Black / Skiff</option><option value="white">White / Shrub</option><option value="off">Off</option></select></label>
-<p id="liveRouting" role="status">Connecting...</p><small>Off disconnects external keyboard notes; it does not change local Shrub sound or the mixer/clock route.</small></section>
+<label>Destination <select id="liveRoute" disabled><option value="auto">Auto</option><option value="black">Black / Skiff</option><option value="white">White / Shrub</option><option value="smk37">SMK37 / Shrub</option><option value="off">Off</option></select></label>
+<p id="liveRouting" role="status">Connecting...</p><small>For SMK37 return routing, set LOCAL OFF and MIDI OUT NOTES to KEYS. Off stops routed notes, not local audio or clock.</small></section>
 <section data-tab="Routing"><h2>Draft MIDI routing</h2><div id="routing"></div></section>
 <section data-tab="Assignments"><h2>Control behaviour</h2><div id="behavior"></div></section>
 <section data-tab="Display"><h2>Display & encoder</h2><div id="display"></div></section>
@@ -121,7 +121,7 @@ const liveRoute=by('liveRoute');
 let routeBusy=false,routeReading=false,routeEpoch=0;
 function renderLiveRoute(d){
  liveRoute.value=d.target;
- const label=d.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub'}[d.route]||'No FM-1');
+ const label=d.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub',smk37:'SMK37 / Shrub'}[d.route]||'No synth');
  const line=(d.keyboard||'No keyboard')+' → '+label+' | Mixer: '+(d.mixer_layer||'Unavailable');
  by('liveRouting').textContent=line;by('liveSummary').textContent=line;
  liveRoute.disabled=false;
@@ -172,7 +172,7 @@ def host_keyboard_route(target=None):
                       headers={'Content-Type':'application/json','X-RaspiSync-Token':token.group(1)})
     with urlopen(req,timeout=.5) as response:
         state=json.loads(response.read(16384))
-    if state.get('target') not in ('auto','black','white','off') or 'keyboard' not in state:
+    if state.get('target') not in ('auto','black','white','smk37','off') or 'keyboard' not in state:
         raise ValueError('Host routing API unavailable')
     return {key:state.get(key) for key in ('target','route','keyboard','mixer_layer')}
 
@@ -188,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length','0'))
             if not 0<length<=256: raise ValueError('Bad length')
             data=json.loads(self.rfile.read(length))
-            if not isinstance(data,dict) or set(data)!={'target'} or data['target'] not in ('auto','black','white','off'):
+            if not isinstance(data,dict) or set(data)!={'target'} or data['target'] not in ('auto','black','white','smk37','off'):
                 raise ValueError('Invalid target')
         except (ValueError,TypeError,UnicodeError):
             self.send_error(400,'Invalid target'); return
