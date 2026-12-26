@@ -108,7 +108,7 @@ def bpm_layer(label):
     return im
 
 def route_label(route,target):
-    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB'}.get(route,'NO FM-1')
+    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB','smk37':'SMK37 / SHRUB'}.get(route,'NO SYNTH')
 
 
 def keyboard_status(keyboard,layer):
@@ -286,7 +286,7 @@ import queue, threading, re
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 class EncoderControl:
-    OPTIONS = ('black', 'white', 'auto', 'off', 'back')
+    OPTIONS = ('black', 'white', 'smk37', 'auto', 'off', 'back')
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
@@ -407,12 +407,12 @@ def encoder_menu(view):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
     d.text((120,36),(state.get('keyboard') or 'KEYBOARD')+' TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','Auto','Off','Back'))):
-        y=58+i*28
+    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Back'))):
+        y=54+i*25
         chosen=i==selected
         active=state.get('target')==key
         if chosen:
-            d.rounded_rectangle((27,y-13,213,y+14),radius=8,fill=(27,62,83),outline=CYAN,width=1)
+            d.rounded_rectangle((27,y-11,213,y+11),radius=8,fill=(27,62,83),outline=CYAN,width=1)
         colour=(245,249,250) if chosen else (174,191,195)
         d.text((120,y),label,font=MENU_FONT,anchor='mm',fill=colour)
         if active:
@@ -495,7 +495,7 @@ try:
                 bpm = value
                 last_state = now
             elif kind == 'route':
-                new_route = value if value in ('black','white') else None
+                new_route = value if value in ('black','white','smk37') else None
                 if new_route != route:
                     last_activity = now
                 route = new_route
