@@ -10,6 +10,7 @@ M32 HID encoder: rotate SELECT, LR ALGORITHM, UD PRESETS, push SEL.
 Needs mido, python-rtmidi and ALSA USB MIDI. This script never changes firmware.
 """
 import glob
+import math
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,8 @@ LED_MUTE_BASE = int(os.getenv('HOSTPI_LED_MUTE_BASE', '110'))
 LED_CHANNEL = int(os.getenv('HOSTPI_LED_CHANNEL', '1')) - 1
 LED_MIN_MS = int(os.getenv('HOSTPI_LED_MIN_MS', '120'))
 LED_PROFILE = os.getenv('HOSTPI_LED_PROFILE', '/opt/hostpi/led_profile.json')
+SHIFT_LED_CALIBRATION = '/opt/hostpi/shift_led_brightness.json'
+SHIFT_LED_LEVELS = (0, 16, 32, 48, 64, 80, 96, 112, 127)
 # Optional visual activity overlay on the SELECT buttons, not the fader indicators.
 ACTIVITY_BUTTONS = False  # Exclusive Select LEDs: never flash for note activity
 # Hardware fader indicators only operate in Preset 1 and mean pickup mismatch.
@@ -149,6 +152,66 @@ def find_hid():
 
 SKIFF_PREFIX = (0x7D, 0x46, 0x4C)
 
+# Skiff v2.7 and 2.8: the published engine-local CC74 parameter map.
+# These are engine parameters, never the common channel INSERT filter.
+SKIFF_BRIGHTNESS_SLOTS = {0:4, 2:2, 3:7, 4:4, 6:5, 8:7, 9:2,
+                          11:2, 12:2, 13:7}
+SKIFF_ENGINE_NAMES = {0:'ANALOG', 2:'PHASE', 3:'LOFI', 4:'SAMPLE', 6:'TRIO',
+                      8:'GRAIN', 9:'PHYS', 11:'NOISE', 12:'FM6', 13:'SLICE'}
+
+
+def skiff_engine_base(data):
+    """Parse the documented INFO reply; refuse unknown layouts."""
+    if tuple(data[:4]) != SKIFF_PREFIX + (1,):
+        return None
+    data = bytes(data[4:])
+    try:
+        end = data.index(0)
+        if not data[:end].startswith(b'FELUCCA '):
+            return None
+        n, count, _globals, _steps, base = data[end+1:end+6]
+        if n != 15:
+            return None
+        at = end + 6
+        names = []
+        for _ in range(n):
+            end = data.index(0, at)
+            names.append(data[at:end].decode('ascii'))
+            at = end + 1
+        if any(names[i] != name for i, name in SKIFF_ENGINE_NAMES.items() if i != 13):
+            return None
+        if names[13] not in ('SLICE', '-'):
+            return None
+        if data[at] != 6:
+            return None
+        at += 2  # track count, chain rows
+        sizes = {0x55:1, 0x4d:2, 0x42:1, 0x46:2, 0x53:1, 0x50:1,
+                 0x4e:1, 0x52:1, 0x4c:1, 0x54:4, 0x43:1, 0x4b:1, 0x57:1}
+        while at + 2 <= len(data):
+            tag, ver = data[at:at+2]
+            at += 2
+            if ver != 1:
+                return None
+            if tag == 0x49:
+                c0, c1, e0, e1 = data[at:at+4]
+                count, base = c0 | c1 << 7, e0 | e1 << 7
+                # Only the verified 2.7/2.8 engine parameter layout.
+                return base if base == 140 and count == base + 8 else None
+            if tag not in sizes:
+                return None
+            at += sizes[tag]
+    except (ValueError, IndexError, UnicodeError):
+        pass
+    return None
+
+
+def skiff_track_param(track, param, value=None):
+    data = SKIFF_PREFIX + (31, track | ((param & 128) >> 1), param & 127)
+    if value is not None:
+        raw = value + 8192
+        data += (raw & 127, raw >> 7)
+    return mido.Message('sysex', data=data)
+
 
 def decode_track_snapshot(data):
     if tuple(data[:4]) != SKIFF_PREFIX + (27,):
@@ -215,6 +278,8 @@ class Bridge:
         self.shift_layer = False
         self.shift_pulse_next = 0.0
         self.shift_pulse_on = False
+        self.shift_pulse_epoch = None
+        self.skiff_engine_base = None
         self.fx_sent = [None] * 6
         self.fx_global_touched = False
         self.active_notes = [set() for _ in range(6)]
@@ -234,6 +299,7 @@ class Bridge:
         # Existing Shift mapping is note 86; respect configured overrides.
         if 'shift' not in self.led_profile and 86 not in self.led_profile.values():
             self.led_profile['shift'] = 86
+        self.shift_brightness = self.load_shift_brightness()
         self.button_map = self.load_button_map()
         self.filter_position = None
         self.filter_active = False
@@ -396,6 +462,8 @@ class Bridge:
             self.filter_active = False
         if SKIFF_LIVE_READ and now - self.last_snapshot_query >= 2.0:
             self.last_snapshot_query = now
+            if self.skiff_engine_base is None:
+                self.fm.send(mido.Message('sysex', data=SKIFF_PREFIX + (1,)))
             self.fm.send(mido.Message('sysex', data=SKIFF_PREFIX + (27,)))
 
     def live_pickup_feedback(self, idx, target):
@@ -434,18 +502,31 @@ class Bridge:
             self.smc_out.send(mido.Message('pitchwheel', channel=channel, pitch=pitch))
         log('Sent 8 manual pickup references to SMC. These are NOT live Skiff values.')
 
+    def load_shift_brightness(self):
+        # This file is only created after the physical LED calibration confirms
+        # that the actual unit responds to ALL the tested intermediate levels.
+        try:
+            with open(SHIFT_LED_CALIBRATION, encoding='utf8') as stream:
+                confirmation = json.load(stream)
+            return confirmation == dict(note=self.led_profile.get('shift'),
+                                        channel=LED_CHANNEL, levels=list(SHIFT_LED_LEVELS))
+        except (OSError, ValueError):
+            return False
+
     def led(self, key, enabled, force=False):
+        self.led_velocity(key, 127 if enabled else 0, force)
+
+    def led_velocity(self, key, velocity, force=False):
         if not LED_ENABLED or self.smc_out is None:
             return
         note = self.led_profile.get(key)
         if note is None:
             return
-        enabled = bool(enabled)
-        if not force and self.led_cache.get(key) == enabled:
+        if not force and self.led_cache.get(key) == velocity:
             return
         self.smc_out.send(mido.Message('note_on', channel=LED_CHANNEL,
-                                      note=note, velocity=127 if enabled else 0))
-        self.led_cache[key] = enabled
+                                      note=note, velocity=velocity))
+        self.led_cache[key] = velocity
 
     def sync_leds(self, force=False):
         for i in range(6):
@@ -472,6 +553,10 @@ class Bridge:
             if d[:4] == SKIFF_PREFIX + (76,) and len(d) >= 7 and d[4] == 0:
                 display_event('playing', bool(d[5]))
         if msg.type == 'sysex':
+            base = skiff_engine_base(msg.data)
+            if base is not None and self.skiff_engine_base != base:
+                self.skiff_engine_base = base
+                log('Verified Skiff engine parameter base:', base)
             self.cutoff_reply(msg.data)
             try:
                 snap = decode_track_snapshot(msg.data)
@@ -533,13 +618,21 @@ class Bridge:
             self.refresh_shift_led()
 
     def refresh_shift_led(self, now=None):
-        # The mixer is verified for binary LED messages, not variable brightness.
-        # A slow pulse (one update per 0.65 s) is nonblocking and MIDI-light.
+        # Binary fallback until the actual mixer passes brightness calibration.
+        # After calibration use a slow cosine envelope, at most 20 updates/sec.
         if not LED_ENABLED or self.smc_out is None:
             return
         now = time.monotonic() if now is None else now
         if self.shift_layer:
             self.led('shift', True)
+        elif self.shift_brightness:
+            if self.shift_pulse_epoch is None:
+                self.shift_pulse_epoch = now
+            if now >= self.shift_pulse_next:
+                phase = (now - self.shift_pulse_epoch) / 2.8
+                index = round((1 - math.cos(2 * math.pi * phase)) * 4)
+                self.led_velocity('shift', SHIFT_LED_LEVELS[index])
+                self.shift_pulse_next = now + 0.05
         elif now >= self.shift_pulse_next:
             self.shift_pulse_on = not self.shift_pulse_on
             self.led('shift', self.shift_pulse_on)
@@ -556,9 +649,10 @@ class Bridge:
             st['pickup']['smc'] = pickup_state()
         self.shift_pulse_on = False
         self.shift_pulse_next = 0.0
+        self.shift_pulse_epoch = None
         if not held:
             self.led('shift', False)
-            self.shift_pulse_next = time.monotonic() + 0.65
+            self.shift_pulse_next = 0.0 if self.shift_brightness else time.monotonic() + 0.65
         else:
             self.refresh_shift_led()
         log('Shift', held)
@@ -567,6 +661,7 @@ class Bridge:
         self.shift_layer = False
         self.shift_pulse_on = False
         self.shift_pulse_next = 0.0
+        self.shift_pulse_epoch = None
         self.fx_pickup = [pickup_state() for _ in range(6)]
         for st in self.cutoff_state():
             st['pickup']['smc'] = pickup_state()
@@ -605,8 +700,7 @@ class Bridge:
 
     def cutoff_snapshot(self, tracks):
         # Skiff v2.7 MIDI_CC_ENG and core.h P_E0=140.
-        slots = {0:4, 2:2, 3:7, 4:4, 6:5, 8:7, 9:2,
-                 11:2, 12:2, 13:7}  # DRUM (10) and DRUM-X (14) excluded
+        slots = SKIFF_BRIGHTNESS_SLOTS  # DRUM and DRUM-X remain excluded
         now = time.monotonic()
         for i, track in enumerate(tracks):
             st = self.cutoff_state()[i]
@@ -628,8 +722,7 @@ class Bridge:
                 st['query_logged'] = True
             if now - st['moved'] < 0.4:
                 continue
-            self.fm.send(mido.Message('sysex', data=SKIFF_PREFIX +
-                         (31, i | 64, pid & 127)))
+            self.fm.send(skiff_track_param(i, pid))
 
     def cutoff_reply(self, data):
         if len(data) != 8 or tuple(data[:4]) != SKIFF_PREFIX + (31,):
@@ -657,6 +750,8 @@ class Bridge:
         state['physical'] = value
         # Only send cutoff when the existing engine-specific Skiff readback
         # identified a supported parameter and provided a real target.
+        if source == 'smc' and self.skiff_engine_base is None:
+            return  # No direct writes until the live device confirms the layout.
         if st['target'] is None or prev == value or (source == 'm32' and prev is None):
             return
         if not state['active']:
@@ -670,7 +765,13 @@ class Bridge:
             return
         if state['sent'] == value:
             return
-        self.cc(i, 74, value)
+        if source == 'smc':
+            # TRACK_PARAM explicitly addresses the synth engine slot and track,
+            # bypassing any CC74 MIDI Learn mapping to an INSERT/filter.
+            raw = value - 64 if st['sound'][0] == 12 else value
+            self.fm.send(skiff_track_param(i, st['param'], raw))
+        else:
+            self.cc(i, 74, value)  # preserve existing M32 behaviour
         state['sent'] = value
         st.update(target=value, moved=time.monotonic())
         # Another physical controller must reacquire the now-changed target.
