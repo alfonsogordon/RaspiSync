@@ -1,0 +1,40 @@
+66e6b59a1aca710c07935b60521228cee23b2394 /opt/hostpi/hostpi.py
+89a49b5c2bbef34160e41f03690cfc175dda2efd /opt/raspisync-display/gc9a01_live_neon.py
+cb32429ad1b48a45afb71f127e31ec6e987cb7c7 /opt/raspisync-display/themes_fx.py
+9a0607b2c4e54e6fb2667d40b928e4e4bc4173d3 /opt/raspisync-web/server.py
+active
+active
+active
+{"target": "black", "route": "black", "bpm": 120, "running": false, "black": true, "white": false, "clock_targets": []}
+client 0: 'System' [type=kernel]
+    0 'Timer           '
+    1 'Announce        '
+client 14: 'Midi Through' [type=kernel]
+    0 'Midi Through Port-0'
+client 20: 'M-VAVE SMK-37' [type=kernel,card=1]
+    0 'M-VAVE SMK-37 MIDI 1'
+	Connecting To: 130:0
+client 28: 'Felucca' [type=kernel,card=3]
+    0 'Felucca MIDI 1  '
+	Connecting To: 129:0
+	Connected From: 128:0[real:0]
+client 32: 'SINCO' [type=kernel,card=4]
+    0 'SINCO SMC-Mixer-Private'
+    1 'SINCO SMC-Mixer-Master'
+	Connecting To: 131:0
+	Connected From: 132:0[real:0]
+client 128: 'RtMidiOut Client' [type=user,pid=1209]
+    0 'RtMidi output   '
+	Connecting To: 28:0[real:0]
+client 129: 'RtMidiIn Client' [type=user,pid=1209]
+    0 'RtMidi input    '
+	Connected From: 28:0
+client 130: 'RtMidiIn Client' [type=user,pid=1209]
+    0 'RtMidi input    '
+	Connected From: 20:0
+client 131: 'RtMidiIn Client' [type=user,pid=1209]
+    0 'RtMidi input    '
+	Connected From: 32:1
+client 132: 'RtMidiOut Client' [type=user,pid=1209]
+    0 'RtMidi output   '
+	Connecting To: 32:1[real:0]
