@@ -113,6 +113,12 @@ def keyboard_matches(names):
     return smk or [name for name in names if keyboard_kind(name) == 'm32']
 
 
+def smk37_return_matches(names, input_name):
+    if keyboard_kind(input_name or '') != 'smk37':
+        return []
+    return [name for name in names if name == input_name]
+
+
 def smk37_expression(msg):
     # The synth-mode and DAW-mode knob CCs differ and overlap the M32 map.
     # Route performance messages only until the user explicitly maps other controls.
@@ -953,7 +959,7 @@ button.active{background:#164f62;border-color:#53d1f1}button:disabled{opacity:.5
 small{display:block;color:#9ca8b5;margin-top:12px}#error{color:#ffb2a8;min-height:22px}.status{color:#7ae0c3}
 </style><main><h1>RaspiSync</h1><p>Temporary encoder &amp; USB MIDI clock</p>
 <section><h2>Keyboard destination</h2><div class="row">
-<button data-target="black">Black / Skiff</button><button data-target="white">White / Shrub</button></div>
+<button data-target="black">Black / Skiff</button><button data-target="white">White / Shrub</button></div><div class="row" style="margin-top:10px"><button data-target="smk37">SMK37 / Shrub</button></div>
 <div class="row" style="margin-top:10px"><button data-target="auto">Auto</button><button data-target="off">Off</button></div>
 <small id="devices">Connecting…</small><small id="route"></small><small id="layer"></small>
 <small>Mixer stays on Black (Skiff).</small></section>
@@ -966,10 +972,10 @@ let state=null, pending=false;
 const el=id=>document.getElementById(id);
 function render(s){state=s;el('bpm').textContent=s.bpm;
  document.querySelectorAll('[data-target]').forEach(b=>{b.classList.toggle('active',b.dataset.target===s.target);b.disabled=pending;});
- el('devices').textContent='Black: '+(s.black?'connected':'offline')+' · White: '+(s.white?'connected':'offline');
- el('route').textContent=(s.keyboard||'No keyboard')+' → '+(s.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub'}[s.route]||'No FM-1'));
+ el('devices').textContent='Black: '+(s.black?'connected':'offline')+' · White: '+(s.white?'connected':'offline')+' · SMK37: '+(s.smk37?'connected':'offline');
+ el('route').textContent=(s.keyboard||'No keyboard')+' → '+(s.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub',smk37:'SMK37 / Shrub'}[s.route]||'No synth'));
  el('layer').textContent='Mixer knobs: '+(s.mixer_layer||'Unavailable');
- el('start').classList.toggle('active',s.running);el('start').disabled=pending||s.running||(!s.black&&!s.white);
+ el('start').classList.toggle('active',s.running);el('start').disabled=pending||s.running||(!s.black&&!s.white&&!s.smk37);
  el('stop').disabled=pending||!s.running;
  el('minus').disabled=pending||s.bpm<=30;el('plus').disabled=pending||s.bpm>=300;
  el('clock').textContent=s.running?'Clock running → '+(s.clock_targets.join(' + ')||'starting'):'Clock stopped';
@@ -1007,7 +1013,7 @@ class LiveControl:
         return {'target': self.target, 'route': self.route, 'bpm': self.bpm,
                 'keyboard': self.keyboard, 'mixer_layer': self.mixer_layer,
                 'running': self.running, 'black': 'black' in self.outputs,
-                'white': 'white' in self.outputs, 'clock_targets': list(self.active)}
+                'white': 'white' in self.outputs, 'smk37': 'smk37' in self.outputs, 'clock_targets': list(self.active)}
 
     def snapshot(self):
         with self.cv:
@@ -1016,7 +1022,7 @@ class LiveControl:
     def set_controls(self, data):
         if not isinstance(data, dict) or not data or set(data)-{'target', 'bpm', 'running'}:
             raise ValueError('Invalid control request')
-        if 'target' in data and data['target'] not in ('auto', 'black', 'white', 'off'):
+        if 'target' in data and data['target'] not in ('auto', 'black', 'white', 'smk37', 'off'):
             raise ValueError('Invalid keyboard destination')
         if 'bpm' in data and (type(data['bpm']) is not int or not 30 <= data['bpm'] <= 300):
             raise ValueError('BPM must be 30–300')
@@ -1024,7 +1030,7 @@ class LiveControl:
             raise ValueError('Invalid transport state')
         with self.cv:
             if data.get('running') is True and not self.outputs:
-                raise ValueError('Connect an FM-1 first')
+                raise ValueError('Connect a synth first')
             if 'running' in data:
                 self.transport_locked(data['running'], 'web')
             for key, value in data.items():
@@ -1085,14 +1091,14 @@ class LiveControl:
         with self.cv:
             self.black_playing = None
 
-    def select_route(self, black, white):
+    def select_route(self, black, white, smk37=False):
         with self.cv:
             target = self.target
         if target == 'off':
             return None
         if target == 'auto':
-            return 'black' if black else 'white' if white else None
-        return target if (black if target == 'black' else white) else None
+            return 'black' if black else 'white' if white else 'smk37' if smk37 else None
+        return target if {'black': black, 'white': white, 'smk37': smk37}.get(target, False) else None
 
     def report_route(self, route):
         with self.cv:
@@ -1262,6 +1268,7 @@ def connect_and_run(control):
     ports = {}
     bridge = None
     shrub = None
+    smk_synth = None
     route = None
     hid = None
     last_scan = -10
@@ -1276,15 +1283,23 @@ def connect_and_run(control):
         'shrub': ('M-VAVE FM-1', False),
         'shrub_in': ('M-VAVE FM-1', True),
         'kb': (None, True),  # selected from supported keyboard names
+        'smk_out': (None, False),  # exact selected SMK37 input's matching output
         'smc': ('SINCO SMC-Mixer-Master', True),
         'smc_out': ('SINCO SMC-Mixer-Master', False),
     }
     def detach(key):
-        nonlocal bridge, shrub, route, hid
+        nonlocal bridge, shrub, smk_synth, route, hid
         if key not in ports:
             return
         if key in ('kb', 'shrub') and shrub is not None:
             shrub.release()
+        if key == 'kb' and 'smk_out' in ports:
+            detach('smk_out')
+        if key == 'smk_out':
+            if smk_synth is not None:
+                smk_synth.release()
+            control.remove_output('smk37')
+            smk_synth = None
         if key == 'shrub':
             control.remove_output('white')
             shrub = None
@@ -1351,7 +1366,12 @@ def connect_and_run(control):
                     if key in ports and ports[key][0] not in names:
                         detach(key)
                     if key not in ports:
-                        matches = keyboard_matches(names) if key == 'kb' else [n for n in names if fragment.lower() in n.lower()]
+                        if key == 'kb':
+                            matches = keyboard_matches(names)
+                        elif key == 'smk_out':
+                            matches = smk37_return_matches(names, ports['kb'][0] if 'kb' in ports else '')
+                        else:
+                            matches = [n for n in names if fragment.lower() in n.lower()]
                         if len(matches) == 1:
                             try:
                                 port = (mido.open_input if is_input else mido.open_output)(matches[0])
@@ -1360,6 +1380,9 @@ def connect_and_run(control):
                                 if key == 'shrub':
                                     shrub = ShrubKeyboard(port)
                                     control.add_output('white', port)
+                                elif key == 'smk_out':
+                                    smk_synth = ShrubKeyboard(port)
+                                    control.add_output('smk37', port)
                                 elif key == 'fm':
                                     control.add_output('black', port)
                             except (OSError, RuntimeError) as exc:
@@ -1390,12 +1413,14 @@ def connect_and_run(control):
                             hid = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
                         except OSError:
                             pass
-            next_route = control.select_route(bridge is not None, shrub is not None)
+            next_route = control.select_route(bridge is not None, shrub is not None, smk_synth is not None)
             if next_route != route:
                 if route == 'black' and bridge:
                     bridge.release_keyboard_notes()
                 elif route == 'white' and shrub:
                     shrub.release()
+                elif route == 'smk37' and smk_synth:
+                    smk_synth.release()
                 route = next_route
                 control.report_route(route)
                 log('Keyboard destination:', route or 'none')
@@ -1429,6 +1454,8 @@ def connect_and_run(control):
                                 bridge.keyboard(msg, kind)
                             elif route == 'white' and shrub:
                                 shrub.send(msg, kind)
+                            elif route == 'smk37' and smk_synth:
+                                smk_synth.send(msg, kind)
                         elif bridge:
                             {'smc': bridge.mixer, 'fm_in': bridge.from_skiff}[key](msg)
                     except (OSError, RuntimeError) as exc:
