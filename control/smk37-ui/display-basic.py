@@ -218,6 +218,15 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 class EncoderControl:
     OPTIONS = ('black', 'white', 'smk37', 'auto', 'off', 'back')
+    @classmethod
+    def visible_indices(cls, state):
+        return tuple(i for i, key in enumerate(cls.OPTIONS)
+                     if key not in ('black','white','smk37') or bool(state.get(key)))
+
+    @classmethod
+    def normalize_selection(cls, selected, state):
+        return selected if selected in cls.visible_indices(state) else cls.OPTIONS.index('auto')
+
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
@@ -280,13 +289,13 @@ class EncoderControl:
                         opened = True
                         error = ''
                         state = self.request('/api/state')
-                        selected = self.OPTIONS.index(state['target'])
+                        selected = self.normalize_selection(self.OPTIONS.index(state['target']), state)
                         last_refresh = time.monotonic()
                     elif self.OPTIONS[selected] == 'back':
                         opened = False
                         error = ''
                     else:
-                        state = self.request('/api/control', {'target':self.OPTIONS[selected]})
+                        state = self.request('/api/control', {'target':self.OPTIONS[self.normalize_selection(selected,state)]})
                         opened = False
                         error = ''
                 elif isinstance(event, int):
@@ -302,7 +311,8 @@ class EncoderControl:
                             break
                         delta += item
                     if opened:
-                        selected = (selected + delta) % len(self.OPTIONS)
+                        visible = self.visible_indices(state)
+                        selected = visible[(visible.index(self.normalize_selection(selected,state)) + delta) % len(visible)]
                         error = ''
                     elif delta:
                         wake = time.monotonic() + 5
@@ -320,6 +330,7 @@ class EncoderControl:
                 print('Encoder control:', exc, flush=True)
                 if opened:
                     last_refresh = time.monotonic()
+            selected = self.normalize_selection(selected,state)
             self.view = (opened, selected, state, error, wake)
 
     def close(self):
@@ -338,8 +349,11 @@ def encoder_menu(view):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
     d.text((120,36),(state.get('keyboard') or 'KEYBOARD')+' TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    for i,(key,label) in enumerate(zip(EncoderControl.OPTIONS,('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Back'))):
-        y=54+i*25
+    labels=('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Back')
+    visible=EncoderControl.visible_indices(state)
+    for row,i in enumerate(visible):
+        key,label=EncoderControl.OPTIONS[i],labels[i]
+        y=116+(row-(len(visible)-1)/2)*25
         chosen=i==selected
         active=state.get('target')==key
         if chosen:
@@ -462,7 +476,7 @@ try:
         if menu_view[0]:
             last_activity = now
             idle_face.reset()
-            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), menu_view[3])
+            menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3])
             if menu_state != previous:
                 show(encoder_menu(menu_view))
                 previous = menu_state
