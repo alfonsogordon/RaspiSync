@@ -954,12 +954,12 @@ main{max-width:500px;margin:auto;padding:24px}h1{font-size:24px;margin:0 0 6px}p
 section{background:#192129;border:1px solid #303c48;border-radius:18px;padding:20px;margin:18px 0}
 h2{font-size:14px;color:#aab6c3;letter-spacing:1px;text-transform:uppercase;margin:0 0 16px}
 .row{display:flex;gap:10px;align-items:center}button{font:inherit;color:#fff;background:#293542;border:1px solid #435363;border-radius:12px;padding:14px;cursor:pointer;flex:1;min-height:48px}
-button.active{background:#164f62;border-color:#53d1f1}button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #62d9f4}
+button[hidden]{display:none!important}button.active{background:#164f62;border-color:#53d1f1}button:disabled{opacity:.5;cursor:default}button:focus-visible{outline:2px solid #62d9f4}
 #bpm{font-size:58px;font-weight:700;text-align:center;flex:2;min-width:100px;font-variant-numeric:tabular-nums}
 small{display:block;color:#9ca8b5;margin-top:12px}#error{color:#ffb2a8;min-height:22px}.status{color:#7ae0c3}
 </style><main><h1>RaspiSync</h1><p>Temporary encoder &amp; USB MIDI clock</p>
 <section><h2>Keyboard destination</h2><div class="row">
-<button data-target="black">Black / Skiff</button><button data-target="white">White / Shrub</button></div><div class="row" style="margin-top:10px"><button data-target="smk37">SMK37 / Shrub</button></div>
+<button data-target="black" hidden>Black / Skiff</button><button data-target="white" hidden>White / Shrub</button></div><div class="row" style="margin-top:10px"><button data-target="smk37" hidden>SMK37 / Shrub</button></div>
 <div class="row" style="margin-top:10px"><button data-target="auto">Auto</button><button data-target="off">Off</button></div>
 <small id="devices">Connecting…</small><small id="route"></small><small id="layer"></small>
 <small>Mixer stays on Black (Skiff).</small></section>
@@ -971,8 +971,9 @@ small{display:block;color:#9ca8b5;margin-top:12px}#error{color:#ffb2a8;min-heigh
 let state=null, pending=false;
 const el=id=>document.getElementById(id);
 function render(s){state=s;el('bpm').textContent=s.bpm;
- document.querySelectorAll('[data-target]').forEach(b=>{b.classList.toggle('active',b.dataset.target===s.target);b.disabled=pending;});
- el('devices').textContent='Black: '+(s.black?'connected':'offline')+' · White: '+(s.white?'connected':'offline')+' · SMK37: '+(s.smk37?'connected':'offline');
+ document.querySelectorAll('[data-target]').forEach(b=>{const t=b.dataset.target;b.hidden=['black','white','smk37'].includes(t)&&!s[t];b.classList.toggle('active',t===s.target);b.disabled=pending||b.hidden;});
+ document.querySelectorAll('section .row').forEach(row=>{if(row.querySelector('[data-target]'))row.style.display=Array.from(row.querySelectorAll('[data-target]')).some(b=>!b.hidden)?'flex':'none';});
+ el('devices').textContent=[s.black?'Black / Skiff':null,s.white?'White / Shrub':null,s.smk37?'SMK37 / Shrub':null].filter(Boolean).join(' · ')||'No synth connected';
  el('route').textContent=(s.keyboard||'No keyboard')+' → '+(s.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub',smk37:'SMK37 / Shrub'}[s.route]||'No synth'));
  el('layer').textContent='Mixer knobs: '+(s.mixer_layer||'Unavailable');
  el('start').classList.toggle('active',s.running);el('start').disabled=pending||s.running||(!s.black&&!s.white&&!s.smk37);
