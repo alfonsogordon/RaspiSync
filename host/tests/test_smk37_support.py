@@ -44,9 +44,11 @@ class TestSMK37(unittest.TestCase):
         self.smc = Port()
         with patch.object(host.Bridge, 'load_levels', return_value=[None]*6), \
              patch.object(host.Bridge, 'load_led_profile', return_value={}), \
+             patch.object(host.Bridge, 'load_shift_brightness', return_value=False), \
              patch.object(host.Bridge, 'load_button_map', return_value={78: ('select', 2)}):
             self.bridge = host.Bridge(self.fm, self.smc)
         self.bridge.selected = 1
+        self.bridge.skiff_engine_base = 140
 
     def test_detect_and_prefer_smk(self):
         smk = 'M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0'
@@ -97,7 +99,7 @@ class TestSMK37(unittest.TestCase):
             b.mixer(cc(30, value))
         self.assertEqual(self.fm.messages, [])
         b.mixer(cc(30, 90))
-        self.assertEqual([(x.channel,x.control,x.value) for x in self.fm.messages], [(0,74,90)])
+        self.assertEqual([tuple(x.data) for x in self.fm.messages], [host.SKIFF_PREFIX + (31,64,16,90,64)])
         b.mixer(cc(58, 0))
         for value in (90, 70, 25):
             b.mixer(cc(30, value))
@@ -125,7 +127,7 @@ class TestSMK37(unittest.TestCase):
         self.fm.messages.clear()
         for value in (5, 64, 80):
             b.mixer(cc(31, value))
-        self.assertEqual([(x.channel, x.control, x.value) for x in self.fm.messages], [(1,74,80)])
+        self.assertEqual([tuple(x.data) for x in self.fm.messages], [host.SKIFF_PREFIX + (31,65,16,80,64)])
         tracks[1] = (10, 3, 100, 0, 0)
         b.cutoff_snapshot(tracks)
         b.mixer(cc(31, 90))
@@ -140,9 +142,53 @@ class TestSMK37(unittest.TestCase):
         b.set_shift(True)
         for v in (10,70,80):
             b.mixer(cc(30,v))
-        self.assertEqual([x.value for x in self.fm.messages], [70,80])
+        self.assertEqual(self.fm.messages[0].value,70)
+        self.assertEqual(tuple(self.fm.messages[1].data),host.SKIFF_PREFIX + (31,64,16,80,64))
         b.keyboard(cc(14,71))
         self.assertEqual(len(self.fm.messages), 2)
+
+    def test_verified_info_and_no_unverified_write(self):
+        names = ['ANALOG','-','PHASE','LOFI','SAMPLE','VOICE','TRIO','WHEEL',
+                 'GRAIN','PHYS','DRUM','NOISE','FM6','SLICE','DRUM-X']
+        info = (host.SKIFF_PREFIX + (1,) + tuple(b'FELUCCA 2.7\0') +
+                (15,127,30,64,127) + tuple(b'\0'.join(n.encode() for n in names)+b'\0') +
+                (6,16,0x55,1,0,0x4d,1,64,1,0x49,1,20,1,12,1))
+        self.assertEqual(host.skiff_engine_base(info),140)
+        self.assertIsNone(host.skiff_engine_base(info[:-1]))
+        self.assertIsNone(host.skiff_engine_base(info[:-2]+(13,1)))
+        b = self.bridge
+        b.skiff_engine_base = None
+        b.cutoff_state()[0].update(sound=(0,0),param=144,target=60)
+        b.set_shift(True)
+        for v in (20,60,90):
+            b.mixer(cc(30,v))
+        self.assertEqual(self.fm.messages,[])
+        b.from_skiff(mido.Message('sysex',data=info))
+        self.assertEqual(b.skiff_engine_base,140)
+
+    def test_direct_fm6_bipolar_value_and_track_six(self):
+        b = self.bridge
+        b.cutoff_state()[5].update(sound=(12,0),param=142,target=64)
+        b.set_shift(True)
+        for v in (10,64,20):
+            b.mixer(cc(35,v))
+        # 20 - 64 = -44, encoded as 8148 = 63*128 + 84.
+        self.assertEqual(tuple(self.fm.messages[-1].data),host.SKIFF_PREFIX + (31,69,14,84,63))
+
+    def test_calibrated_led_breathing_and_hold(self):
+        b = self.bridge
+        b.shift_brightness = True
+        with patch.object(host.time,'monotonic',return_value=10):
+            b.init_leds()
+            for i in range(1,57):
+                b.refresh_shift_led(10 + i * .05)
+            values = [x.velocity for x in self.smc.messages]
+            self.assertEqual(set(values),set(host.SHIFT_LED_LEVELS))
+            b.set_shift(True)
+            b.refresh_shift_led(14)
+            self.assertEqual(self.smc.messages[-1].velocity,127)
+            b.set_shift(False)
+            self.assertEqual(self.smc.messages[-1].velocity,0)
 
     def test_led_pulse_hold_and_disconnect_reset(self):
         b = self.bridge
