@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/tmp/tmp.z5npn487k3/firmware-migration/capture_stock.py", line 86, in <module>
+    main()
+    ~~~~^^
+  File "/tmp/tmp.z5npn487k3/firmware-migration/capture_stock.py", line 65, in main
+    raise RuntimeError('Reads differ. Stop moving controls and retry.')
+RuntimeError: Reads differ. Stop moving controls and retry.
