@@ -1,0 +1,195 @@
+=== MIDI DEVICES ===
+client 0: 'System' [type=kernel]
+    0 'Timer           '
+    1 'Announce        '
+client 14: 'Midi Through' [type=kernel]
+    0 'Midi Through Port-0'
+client 20: 'M-VAVE SMK-37' [type=kernel,card=1]
+    0 'M-VAVE SMK-37 MIDI 1'
+client 28: 'Felucca' [type=kernel,card=3]
+    0 'Felucca MIDI 1  '
+	Connecting To: 129:0
+	Connected From: 128:0[real:0]
+client 32: 'SINCO' [type=kernel,card=4]
+    0 'SINCO SMC-Mixer-Private'
+    1 'SINCO SMC-Mixer-Master'
+	Connecting To: 130:0
+	Connected From: 131:0[real:0]
+client 128: 'RtMidiOut Client' [type=user,pid=577]
+    0 'RtMidi output   '
+	Connecting To: 28:0[real:0]
+client 129: 'RtMidiIn Client' [type=user,pid=577]
+    0 'RtMidi input    '
+	Connected From: 28:0
+client 130: 'RtMidiIn Client' [type=user,pid=577]
+    0 'RtMidi input    '
+	Connected From: 32:1
+client 131: 'RtMidiOut Client' [type=user,pid=577]
+    0 'RtMidi output   '
+	Connecting To: 32:1[real:0]
+=== USB DEVICES ===
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 002: ID 0424:9514 Microchip Technology, Inc. (formerly SMSC) SMC9514 Hub
+Bus 001 Device 003: ID 0424:ec00 Microchip Technology, Inc. (formerly SMSC) SMSC9512/9514 Fast Ethernet Adapter
+Bus 001 Device 005: ID 4d4a:4156 SINCO M-VAVE SMK-37
+Bus 001 Device 006: ID 1209:0001 Generic pid.codes Test PID
+Bus 001 Device 007: ID 4353:4b4d Jieli Technology SINCO
+=== MIDI PORTS ===
+Dir Device    Name
+IO  hw:1,0,0  M-VAVE SMK-37 MIDI 1
+IO  hw:3,0,0  Felucca MIDI 1
+IO  hw:4,0,0  SINCO SMC-Mixer-Private
+IO  hw:4,0,1  SINCO SMC-Mixer-Master
+=== GIT BRANCH ===
+development/shrub-support
+1500361 MIDI transport failure diagnostics
+=== GIT STATUS ===
+?? control/__pycache__/
+?? control/tests/__pycache__/
+?? host/__pycache__/
+?? host/tests/__pycache__/
+?? host/tools/__pycache__/
+=== HOST SERVICE ===
+# /etc/systemd/system/hostpi.service
+[Unit]
+Description=HostPi Skiff USB MIDI Router and M32 Navigation
+After=sound.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=root
+Environment=HOSTPI_KB_CHANNEL=16
+Environment=HOSTPI_REMOTE_CHANNEL=15
+Environment=HOSTPI_MASTER_ENABLE=1
+Environment=HOSTPI_MUTES_ENABLE=1
+Environment=HOSTPI_NAV_ENABLE=1
+Environment=HOSTPI_TRANSPORT_ENABLE=0
+Environment=HOSTPI_EXTRA_MUTES_ENABLE=0
+Environment=HOSTPI_VERBOSE=0
+ExecStart=/usr/bin/python3 -u /opt/hostpi/hostpi.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+
+# /etc/systemd/system/hostpi.service.d/90-led-feedback.conf
+[Service]
+Environment=HOSTPI_LED_ENABLE=1
+Environment=HOSTPI_ACTIVITY_BUTTONS=1
+
+# /etc/systemd/system/hostpi.service.d/95-v15-safe.conf
+[Service]
+Environment=HOSTPI_ACTIVITY_BUTTONS=0
+Environment=HOSTPI_SCREEN_NAV_ENABLE=0
+
+# /etc/systemd/system/hostpi.service.d/97-v17.conf
+[Service]
+Environment=HOSTPI_FX_ZERO_ON_CONNECT=1
+Environment=HOSTPI_RELEASE_HELD_ON_SELECT=1
+Environment=HOSTPI_SCREEN_NAV_ENABLE=0
+Environment=HOSTPI_ACTIVITY_BUTTONS=0
+Environment=HOSTPI_FILTER_ENABLE=0
+Environment=HOSTPI_PICKUP_FEEDBACK=0
+
+# /etc/systemd/system/hostpi.service.d/98-v19-live.conf
+[Service]
+Environment=HOSTPI_SKIFF_LIVE_READ=1
+Environment=HOSTPI_SCREEN_NAV_ENABLE=1
+Environment=HOSTPI_FADER_SOFT_TAKEOVER=1
+Environment=HOSTPI_ACTIVITY_BUTTONS=0
+
+# /etc/systemd/system/hostpi.service.d/99-priority.conf
+[Service]
+Nice=-10
+CPUWeight=1000
+
+# /etc/systemd/system/hostpi.service.d/99-transport-test.conf
+[Service]
+Environment=HOSTPI_TRANSPORT_ENABLE=1
+
+# /etc/systemd/system/hostpi.service.d/99-v22-test.conf
+[Service]
+Environment=HOSTPI_PICKUP_FEEDBACK=1
+=== HOST LOGS ===
+Dec 26 16:30:56 hostpi python3[577]: SMC SELECT track 3 (M32 routed, LED updated)
+Dec 26 16:31:17 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:31:30 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:31:30 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:31:31 hostpi python3[577]: Skiff absolute screen select requested: 3
+Dec 26 16:31:31 hostpi python3[577]: SMC SELECT track 3 (M32 routed, LED updated)
+Dec 26 16:31:32 hostpi python3[577]: Skiff absolute screen select requested: 4
+Dec 26 16:31:32 hostpi python3[577]: SMC SELECT track 4 (M32 routed, LED updated)
+Dec 26 16:31:33 hostpi python3[577]: SMC track 3 MUTED
+Dec 26 16:31:34 hostpi python3[577]: SMC track 2 MUTED
+Dec 26 16:31:49 hostpi python3[577]: Skiff absolute screen select requested: 2
+Dec 26 16:31:49 hostpi python3[577]: SMC SELECT track 2 (M32 routed, LED updated)
+Dec 26 16:31:49 hostpi python3[577]: SMC track 2 UNMUTED
+Dec 26 16:31:58 hostpi python3[577]: Cutoff readback 2 raw 43 target 43
+Dec 26 16:32:00 hostpi python3[577]: Cutoff readback 2 raw 93 target 93
+Dec 26 16:32:02 hostpi python3[577]: Cutoff readback 2 raw 105 target 105
+Dec 26 16:33:08 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:34:07 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:34:07 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:34:15 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 16:34:31 hostpi python3[577]: SMC track 2 MUTED
+Dec 26 16:34:31 hostpi python3[577]: SMC track 1 UNMUTED
+Dec 26 16:34:34 hostpi python3[577]: SMC track 3 UNMUTED
+Dec 26 16:34:54 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:35:45 hostpi python3[577]: Master transport: START from Skiff play status
+Dec 26 16:35:45 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:36:09 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:38:39 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:38:39 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:38:41 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:38:42 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:38:42 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:38:50 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:41:21 hostpi python3[577]: SMC track 3 MUTED
+Dec 26 16:41:22 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 16:41:24 hostpi python3[577]: SMC track 6 UNMUTED
+Dec 26 16:41:24 hostpi python3[577]: SMC track 4 UNMUTED
+Dec 26 16:41:31 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:41:31 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:41:38 hostpi python3[577]: SMC track 6 MUTED
+Dec 26 16:42:14 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:45:33 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:45:33 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:45:41 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:49:17 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:49:17 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:49:31 hostpi python3[577]: SMC track 1 UNMUTED
+Dec 26 16:49:35 hostpi python3[577]: Live Skiff pickup target 1 71
+Dec 26 16:49:37 hostpi python3[577]: Live Skiff pickup target 1 73
+Dec 26 16:49:38 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 16:49:38 hostpi python3[577]: SMC track 1 UNMUTED
+Dec 26 16:49:39 hostpi python3[577]: Fader 1 pickup completed at 68
+Dec 26 16:49:39 hostpi python3[577]: Live Skiff pickup target 1 2
+Dec 26 16:49:39 hostpi python3[577]: Fader 1 pickup completed at 1
+Dec 26 16:50:35 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:50:59 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:50:59 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:51:36 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 16:52:29 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:52:29 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:52:30 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 16:52:41 hostpi python3[577]: Master transport: STOP from Skiff play status
+Dec 26 16:52:52 hostpi python3[577]: Master transport: START from SMC
+Dec 26 16:52:52 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 16:52:53 hostpi python3[577]: SMC track 1 UNMUTED
+Dec 26 16:52:57 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 17:01:58 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 17:02:03 hostpi python3[577]: Master transport: START from SMC
+Dec 26 17:02:03 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 17:02:22 hostpi python3[577]: Skiff absolute screen select requested: 1
+Dec 26 17:02:22 hostpi python3[577]: SMC SELECT track 1 (M32 routed, LED updated)
+Dec 26 17:02:25 hostpi python3[577]: SMC track 1 UNMUTED
+Dec 26 17:02:45 hostpi python3[577]: SMC track 1 MUTED
+Dec 26 17:02:54 hostpi python3[577]: Master transport: STOP from Skiff play status
+Dec 26 17:03:42 hostpi python3[577]: Master transport: START from SMC
+Dec 26 17:03:42 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 17:04:13 hostpi python3[577]: Master transport: STOP from SMC
+Dec 26 17:07:12 hostpi python3[577]: Master transport: START from SMC
+Dec 26 17:07:12 hostpi python3[577]: Transport START destinations: ['black'] available: ['black']
+Dec 26 17:07:14 hostpi python3[577]: Master transport: STOP from SMC
