@@ -30,7 +30,12 @@ ui="$root/control/smk37-ui"
 paths=(/opt/hostpi/hostpi.py)
 sources=("$root/host/hostpi.py")
 services=(hostpi.service)
-bases=(2c0c38b2625aac98a840176d091e97725f260721)
+host_hash=$(git hash-object "${paths[0]}")
+case "$host_hash" in
+    2c0c38b2625aac98a840176d091e97725f260721|66e6b59a1aca710c07935b60521228cee23b2394) ;;
+    *) echo "Unknown installed HostPi blob: $host_hash. Nothing changed."; exit 1 ;;
+esac
+bases=("$host_hash")
 
 # Read active service path; do not switch a display to a different implementation.
 display_exec=$(systemctl show -p ExecStart --value raspisync-display.service)
@@ -41,7 +46,7 @@ case "$display_exec" in
 esac
 display_hash=$(git hash-object "$display")
 case "$display_hash" in
-    3ad1a7efc08cf45a0c97d4998433f7eb8ff12b45) variant=themed ;;
+    3ad1a7efc08cf45a0c97d4998433f7eb8ff12b45|89a49b5c2bbef34160e41f03690cfc175dda2efd) variant=themed ;;
     61aafbbf2a0e54646a5ba3c25d7f3cece13320b7) variant=crt ;;
     597707637962658f93f98a26728f2f25bb6d8b64) variant=basic ;;
     *) echo "Unknown installed display blob: $display_hash. Nothing changed."; exit 1 ;;
@@ -54,7 +59,7 @@ if systemctl cat raspisync-web.service >/dev/null 2>&1; then
     [[ "$web_exec" == *"$web"* && -f "$web" ]] || { echo "Unknown web service path; nothing changed."; exit 1; }
     web_hash=$(git hash-object "$web")
     case "$web_hash" in
-        8636614188826cfaf0824dc38d0002e8e019a13d) variant=themed ;;
+        8636614188826cfaf0824dc38d0002e8e019a13d|9a0607b2c4e54e6fb2667d40b928e4e4bc4173d3) variant=themed ;;
         178d70f9a90917a301a67d1a79cd39c5bb64a4c5) variant=basic ;;
         *) echo "Unknown installed web blob: $web_hash. Nothing changed."; exit 1 ;;
     esac
