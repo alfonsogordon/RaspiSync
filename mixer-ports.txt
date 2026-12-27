@@ -1,0 +1,96 @@
+client 0: 'System' [type=kernel]
+    0 'Timer           '
+    1 'Announce        '
+client 14: 'Midi Through' [type=kernel]
+    0 'Midi Through Port-0'
+client 20: 'SMC-Mixer' [type=kernel,card=1]
+    0 'SMC-Mixer       '
+    1 'SMC-Mixer Config'
+client 24: 'Felucca' [type=kernel,card=2]
+    0 'Felucca MIDI 1  '
+	Connecting To: 129:0
+	Connected From: 128:0[real:0]
+client 28: 'M-VAVE SMK-37' [type=kernel,card=3]
+    0 'M-VAVE SMK-37 MIDI 1'
+	Connecting To: 130:0
+	Connected From: 131:0[real:0]
+client 128: 'RtMidiOut Client' [type=user,pid=1174]
+    0 'RtMidi output   '
+	Connecting To: 24:0[real:0]
+client 129: 'RtMidiIn Client' [type=user,pid=1174]
+    0 'RtMidi input    '
+	Connected From: 24:0
+client 130: 'RtMidiIn Client' [type=user,pid=1174]
+    0 'RtMidi input    '
+	Connected From: 28:0
+client 131: 'RtMidiOut Client' [type=user,pid=1174]
+    0 'RtMidi output   '
+	Connecting To: 28:0[real:0]
+Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub
+Bus 001 Device 002: ID 0424:9514 Microchip Technology, Inc. (formerly SMSC) SMC9514 Hub
+Bus 001 Device 003: ID 0424:ec00 Microchip Technology, Inc. (formerly SMSC) SMSC9512/9514 Fast Ethernet Adapter
+Bus 001 Device 007: ID 1209:0001 Generic pid.codes Test PID
+Bus 001 Device 008: ID 4d4a:4156 SINCO M-VAVE SMK-37
+Bus 001 Device 009: ID 1209:0001 Generic pid.codes Test PID
+['Midi Through:Midi Through Port-0 14:0', 'SMC-Mixer:SMC-Mixer 20:0', 'SMC-Mixer:SMC-Mixer Config 20:1', 'Felucca:Felucca MIDI 1 24:0', 'M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0', 'RtMidiOut Client:RtMidi output 128:0', 'RtMidiOut Client:RtMidi output 131:0']
+['Midi Through:Midi Through Port-0 14:0', 'SMC-Mixer:SMC-Mixer 20:0', 'SMC-Mixer:SMC-Mixer Config 20:1', 'Felucca:Felucca MIDI 1 24:0', 'M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0', 'RtMidiIn Client:RtMidi input 129:0', 'RtMidiIn Client:RtMidi input 130:0']
+Dec 27 12:47:46 hostpi python3[585]: SMC track 1 UNMUTED
+Dec 27 12:47:47 hostpi python3[585]: SMC track 3 UNMUTED
+Dec 27 12:47:56 hostpi python3[585]: SMC track 4 MUTED
+Dec 27 12:47:59 hostpi python3[585]: Live Skiff pickup target 1 53
+Dec 27 12:47:59 hostpi python3[585]: Fader 1 pickup completed at 56
+Dec 27 12:48:36 hostpi python3[585]: SMC track 4 UNMUTED
+Dec 27 12:48:39 hostpi python3[585]: Master transport: STOP from SMC
+Dec 27 12:55:26 hostpi python3[585]: MIDI inventory removed: SINCO:SINCO SMC-Mixer-Master 20:1
+Dec 27 12:55:26 hostpi python3[585]: MIDI inventory removed: SINCO:SINCO SMC-Mixer-Private 20:0
+Dec 27 12:55:26 hostpi python3[585]: USB disconnected: smc SINCO:SINCO SMC-Mixer-Master 20:1
+Dec 27 12:55:26 hostpi python3[585]: USB disconnected: smc_out SINCO:SINCO SMC-Mixer-Master 20:1
+Dec 27 12:55:26 hostpi python3[585]: MIDI inventory removed: RtMidiIn Client:RtMidi input 132:0
+Dec 27 12:55:26 hostpi python3[585]: MIDI inventory removed: RtMidiOut Client:RtMidi output 133:0
+Dec 27 13:00:00 hostpi python3[585]: MIDI inventory: SMC-Mixer:SMC-Mixer 20:0 | input+output
+Dec 27 13:00:00 hostpi python3[585]: MIDI inventory: SMC-Mixer:SMC-Mixer Config 20:1 | input+output
+Dec 27 13:01:58 hostpi systemd[1]: Stopping hostpi.service - HostPi Skiff USB MIDI Router and M32 Navigation...
+Dec 27 13:01:58 hostpi python3[585]: USB disconnected: fm Felucca:Felucca MIDI 1 24:0
+Dec 27 13:01:58 hostpi python3[585]: USB disconnected: fm_in Felucca:Felucca MIDI 1 24:0
+Dec 27 13:01:58 hostpi python3[585]: USB disconnected: smk_out M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0
+Dec 27 13:01:58 hostpi python3[585]: USB disconnected: kb M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0
+Dec 27 13:01:59 hostpi systemd[1]: hostpi.service: Deactivated successfully.
+Dec 27 13:01:59 hostpi systemd[1]: Stopped hostpi.service - HostPi Skiff USB MIDI Router and M32 Navigation.
+Dec 27 13:01:59 hostpi systemd[1]: hostpi.service: Consumed 4min 22.796s CPU time.
+Dec 27 13:01:59 hostpi systemd[1]: Started hostpi.service - HostPi Skiff USB MIDI Router and M32 Navigation.
+Dec 27 13:02:00 hostpi python3[1174]: RaspiSync web control listening on port 8765
+Dec 27 13:02:00 hostpi python3[1174]: RaspiSync | SMK37 / M32 routing, Shift cutoff and LED pulse
+Dec 27 13:02:00 hostpi python3[1174]: MIDI inventory: Felucca:Felucca MIDI 1 24:0 | input+output
+Dec 27 13:02:00 hostpi python3[1174]: MIDI inventory: M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0 | input+output
+Dec 27 13:02:00 hostpi python3[1174]: MIDI inventory: Midi Through:Midi Through Port-0 14:0 | input+output
+Dec 27 13:02:00 hostpi python3[1174]: MIDI inventory: SMC-Mixer:SMC-Mixer 20:0 | input+output
+Dec 27 13:02:00 hostpi python3[1174]: MIDI inventory: SMC-Mixer:SMC-Mixer Config 20:1 | input+output
+Dec 27 13:02:00 hostpi python3[1174]: USB connected: fm Felucca:Felucca MIDI 1 24:0
+Dec 27 13:02:00 hostpi python3[1174]: USB connected: fm_in Felucca:Felucca MIDI 1 24:0
+Dec 27 13:02:00 hostpi python3[1174]: USB connected: kb M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0
+Dec 27 13:02:00 hostpi python3[1174]: USB connected: smk_out M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 28:0
+Dec 27 13:02:00 hostpi python3[1174]: Restored last known fader positions: [127, 115, 114, 127, 127, 127]
+Dec 27 13:02:00 hostpi python3[1174]: Additional SMC button map: {70: ('solo', 0), 71: ('solo', 1), 72: ('solo', 2), 73: ('solo', 3), 74: ('solo', 4), 75: ('solo', 5), 76: ('select', 0), 77: ('select', 1), 78: ('select', 2), 79: ('select', 3), 80: ('select', 4), 81: ('select', 5)}
+Dec 27 13:02:00 hostpi python3[1174]: FM-1 routing ready; requesting live levels
+Dec 27 13:02:00 hostpi python3[1174]: Keyboard destination: black
+Dec 27 13:02:00 hostpi python3[1174]: Verified Skiff engine parameter base: 140
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff query 1 engine 0 param 144
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff query 2 engine 0 param 144
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff query 3 engine 12 param 142
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff unsupported engine 4 10
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff query 5 engine 6 param 145
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff unsupported engine 6 10
+Dec 27 13:02:00 hostpi python3[1174]: Skiff selected track confirmed: 5
+Dec 27 13:02:00 hostpi python3[1174]: SMK37 LOCAL protocol: verified V2.74
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff readback 1 raw 127 target 127
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff readback 2 raw 127 target 127
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff readback 3 raw 29 target 93
+Dec 27 13:02:00 hostpi python3[1174]: Cutoff readback 5 raw 88 target 88
+Dec 27 13:02:00 hostpi python3[1174]: SMK37 LOCAL acknowledged: OFF
+Dec 27 13:02:01 hostpi python3[1174]: MIDI inventory: RtMidiIn Client:RtMidi input 129:0 | output
+Dec 27 13:02:01 hostpi python3[1174]: MIDI inventory: RtMidiIn Client:RtMidi input 130:0 | output
+Dec 27 13:02:01 hostpi python3[1174]: MIDI inventory: RtMidiOut Client:RtMidi output 128:0 | input
+Dec 27 13:02:01 hostpi python3[1174]: MIDI inventory: RtMidiOut Client:RtMidi output 131:0 | input
+Dec 27 13:02:14 hostpi python3[1174]: Master transport: START from Skiff play status
+Dec 27 13:02:14 hostpi python3[1174]: Transport START destinations: ['black', 'smk37'] available: ['black', 'smk37']
+Dec 27 13:02:15 hostpi python3[1174]: Master transport: STOP from Skiff play status
