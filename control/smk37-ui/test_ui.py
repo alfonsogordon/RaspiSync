@@ -149,5 +149,29 @@ class TestDisplay(unittest.TestCase):
                     self.assertEqual(motion.frame('changed',1,3,2),4)
                     self.assertEqual(namespace['main_menu_image'](options.index('black'),'black','black','', 'SMK37',encoder.visible_indices(connected),1).size,(240,240))
                     self.assertEqual(namespace['theme_menu_image']((0,False,(('Theme','Chaos'),('Eyes','On'),('Back',''))),'','#28e6ff',1).size,(240,240))
+                    offsets=namespace['wheel_offsets']
+                    self.assertEqual(dict(offsets(5,0))[4],-1)
+                    self.assertEqual(dict(offsets(5,19))[0],.25)
+                    self.assertEqual(len(dict(offsets(3,1))),3)
+                    # Render every animation frame of a connected-device wheel,
+                    # and all four palettes, including long setting names.
+                    from PIL import ImageColor
+                    for a,b in (('#28e6ff','#ff28a0'),('#45ff83','#b4ffb0'),
+                                ('#ffaf1e','#ffe5a0'),('#9a46ff','#24f6ed')):
+                        namespace['PROFILE'].update(primary=a,secondary=b)
+                        namespace['main_menu_image'].cache_clear()
+                        namespace['theme_menu_image'].cache_clear()
+                        bg=namespace['menu_background'](a,b)
+                        self.assertNotEqual(bg.getpixel((120,93)),bg.getpixel((120,92)))
+                        self.assertIs(bg,namespace['menu_background'](a,b))
+                        for frame in range(len(visible)*4):
+                            im=namespace['main_menu_image'](options.index('black'),'black','black','',
+                                'SMK37',encoder.visible_indices(connected),frame)
+                            self.assertEqual(im.size,(240,240))
+                        for frame in range(12):
+                            im=namespace['theme_menu_image']((1,True,(('Theme','Chaos'),
+                                ('Scanline strength','3'),('Secondary colour','#24f6ed'))),'',a,frame)
+                            self.assertEqual(im.size,(240,240))
+
 
 if __name__=='__main__': unittest.main()

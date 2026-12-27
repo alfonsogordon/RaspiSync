@@ -538,11 +538,17 @@ class EncoderControl:
         if self.thread is not None:
             self.thread.join(timeout=1.5)
 
-MENU_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSans-Bold.ttf', 20)
 MENU_SMALL = ImageFont.truetype(FONT_PATH+'DejaVuSans.ttf', 11)
 MENU_RING_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSans-Bold.ttf', 10)
-MENU_LABELS = ('Black / Skiff', 'White / Shrub', 'SMK37 / Shrub', 'Off', 'Themes / FX', 'Back')
+MENU_LABELS = ('Skiff', 'FM-1 / Shrub', 'SMK37 / Shrub', 'Off', 'Themes / FX', 'Back')
 MENU_SHORT = ('SKIFF', 'FM SHRUB', 'SMK37', 'OFF', 'THEMES', 'BACK')
+
+@lru_cache(maxsize=24)
+def wheel_font(size, bold=False):
+    return ImageFont.truetype(FONT_PATH+('DejaVuSans-Bold.ttf' if bold else 'DejaVuSans.ttf'), size)
+
+def mix_colour(a,b,t):
+    return tuple(round(x+(y-x)*t) for x,y in zip(a,b))
 
 class MenuMotion:
     """Four quantized easing steps; retarget during rapid encoder motion."""
@@ -572,50 +578,102 @@ class MenuMotion:
         self.key = None
 
 @lru_cache(maxsize=4)
-def menu_background(primary):
-    im = ImageChops.add(BG,crt_ring(-1))
-    d = ImageDraw.Draw(im)
-    c = ImageColor.getrgb(primary)
-    dim = tuple(v//4 for v in c)
-    d.arc((7,7,233,233), 210,330, fill=c, width=2)
-    for i in range(60):
-        theta = i*math.tau/60
-        r = 109 if i%5==0 else 113
+def menu_background(primary,secondary):
+    # Build the themed rim and gradient focus capsule only on a theme change.
+    a,b=map(ImageColor.getrgb,(primary,secondary))
+    im=Image.new('RGB',(240,240),(5,7,10))
+    d=ImageDraw.Draw(im)
+    d.ellipse((4,4,235,235),outline=mix_colour((0,0,0),a,.22),width=1)
+    for i in range(48):
+        theta=i*math.tau/48
+        colour=mix_colour(a,b,(1-math.cos(theta))/2)
+        r=111 if i%4==0 else 114
         d.line((120+r*math.sin(theta),120-r*math.cos(theta),
-                120+116*math.sin(theta),120-116*math.cos(theta)),fill=dim,width=1)
+                120+116*math.sin(theta),120-116*math.cos(theta)),
+                fill=mix_colour((0,0,0),colour,.36),width=1)
+    # Fixed focus slot; labels scroll through it, rather than jumping separately.
+    size=(198,54)
+    capsule=Image.new('RGB',size)
+    cd=ImageDraw.Draw(capsule)
+    for x in range(size[0]):
+        colour=mix_colour(a,b,x/(size[0]-1))
+        cd.line((x,0,x,size[1]-1),fill=colour)
+    mask=Image.new('L',size)
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,197,53),radius=26,fill=255)
+    im.paste(capsule,(21,93),mask)
+    inner=Image.new('RGB',size)
+    idraw=ImageDraw.Draw(inner)
+    for x in range(size[0]):
+        colour=mix_colour(a,b,x/(size[0]-1))
+        idraw.line((x,0,x,size[1]-1),fill=mix_colour((5,8,13),colour,.21))
+    mask=Image.new('L',size)
+    ImageDraw.Draw(mask).rounded_rectangle((2,2,195,51),radius=24,fill=255)
+    im.paste(inner,(21,93),mask)
     return im
 
-def fit_text(d, text, xy, font, colour, width):
-    text = str(text)
-    while len(text)>2 and d.textlength(text,font=font)>width:
-        text = text[:-2]+'…'
-    d.text(xy,text,font=font,anchor='mm',fill=colour)
+def fit_text(d, text, xy, font, colour, width, anchor='mm'):
+    text=str(text)
+    if d.textlength(text,font=font)>width:
+        while text and d.textlength(text+'…',font=font)>width:
+            text=text[:-1]
+        text+='…'
+    d.text(xy,text,font=font,anchor=anchor,fill=colour)
+
+def wheel_offsets(count,frame):
+    position=frame/4
+    return tuple((n,(n-position+count/2)%count-count/2) for n in range(count))
 
 def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=False,active=None):
-    im=menu_background(primary).copy()
+    secondary=PROFILE['secondary']
+    a,b=map(ImageColor.getrgb,(primary,secondary))
+    im=menu_background(primary,secondary).copy()
     d=ImageDraw.Draw(im)
-    count=len(rows); position=frame/4
-    dim=tuple(max(25,v//3) for v in ImageColor.getrgb(primary))
-    # Three adjacent labels slide on the upper arc. Center remains readable.
-    for n,(short,label,value) in enumerate(rows):
-        offset=(n-position+count/2)%count-count/2
-        if abs(offset)>1.15: continue
-        angle=offset*.98
-        x=120+91*math.sin(angle); y=120-91*math.cos(angle)
-        fit_text(d,short,(x,y),MENU_RING_FONT,primary if abs(offset)<.3 else dim,65)
-    d.polygon([(115,47),(125,47),(120,53)],fill=primary)
-    fit_text(d,header,(120,71),MENU_SMALL,primary,168)
-    d.rounded_rectangle((25,88,215,145),radius=11,outline=primary,fill=(13,24,33),width=1)
-    _,label,value=rows[index]
-    fit_text(d,label,(120,110 if value else 117),MENU_FONT,(239,248,252),179)
-    if value:
-        fit_text(d,value,(120,132),MENU_SMALL,primary,175)
-    if active == index:
-        d.ellipse((116,151,124,159),fill=primary)
-    fit_text(d,error or detail,(120,175),MENU_SMALL,(255,145,125) if error else primary,184)
-    fit_text(d,hint,(120,196),MENU_SMALL,(174,190,199),158)
-    d.text((120,212),'HOLD: BACK',font=MENU_RING_FONT,anchor='mm',fill=dim)
-    return ImageChops.multiply(tint(im),SCAN_MASK)
+    black=(5,7,10)
+    # Draw distant rows first. A convex left edge and scale/fade give the
+    # impression of a wheel wrapping around the round panel.
+    for n,offset in sorted(wheel_offsets(len(rows),frame),key=lambda row:-abs(row[1])):
+        distance=abs(offset)
+        if distance>1.66: continue
+        _,label,value=rows[n]
+        y=120+44*offset
+        left=34+round(18*distance**1.65)
+        right=206-round(18*distance**1.65)
+        focus=max(0.,1-distance)
+        fade=max(0.,1-distance/1.7)
+        accent=mix_colour(a,b,min(1.,distance/1.7))
+        colour=mix_colour(black,accent,.43+.52*fade)
+        colour=mix_colour(colour,(244,249,252),focus*.9)
+        font=wheel_font(round(13+8*focus),focus>.55)
+        if value:
+            # Stack the focused setting/value so long labels and hex colours fit.
+            if distance<.55:
+                size=font.size
+                while size>13 and d.textlength(label,font=font)>right-left-12:
+                    size-=1; font=wheel_font(size,True)
+                fit_text(d,label,(left,y-8),font,colour,right-left-12,'lm')
+                fit_text(d,value,(left,y+13),wheel_font(12,True),accent,right-left-12,'lm')
+            else:
+                fit_text(d,label,(left,y),font,colour,right-left,'lm')
+        else:
+            size=font.size
+            while size>13 and d.textlength(label,font=font)>right-left-12:
+                size-=1; font=wheel_font(size,focus>.55)
+            fit_text(d,label,(left,y),font,colour,right-left-12,'lm')
+        if n==active:
+            dot=mix_colour(black,b,.40+.60*fade)
+            d.ellipse((right-6,y-3,right,y+3),fill=dot)
+    # A small progress track follows the circular edge, not the scrolling rows.
+    count=len(rows)
+    if count>1:
+        d.arc((10,10,230,230),-43,43,fill=mix_colour(black,a,.32),width=2)
+        pos=(frame/4)%count
+        mid=-43+86*pos/count
+        d.arc((10,10,230,230),mid,min(43,mid+max(5,70/count)),fill=b,width=2)
+    fit_text(d,header,(120,31),MENU_RING_FONT,a,142)
+    fit_text(d,error or ('TURN · PRESS DONE' if editing else hint),(120,200),MENU_SMALL,
+             (255,145,125) if error else a,162)
+    d.text((120,216),'HOLD: BACK',font=MENU_RING_FONT,anchor='mm',fill=mix_colour(black,b,.62))
+    return ImageChops.multiply(im,SCAN_MASK)
 
 @lru_cache(maxsize=32)
 def theme_menu_image(menu,error,primary,frame=None):
@@ -623,7 +681,7 @@ def theme_menu_image(menu,error,primary,frame=None):
     items=tuple((label.upper(),label,value) for label,value in rows)
     return draw_carousel(items,index,index*4 if frame is None else frame,'THEMES / FX',
                          'Adjust value' if edit else 'Select setting',
-                         'PRESS: DONE' if edit else 'PRESS: EDIT',primary,error,edit)
+                         'PRESS: DONE' if edit else 'PRESS: BACK' if rows[index][0]=='Back' else 'PRESS: EDIT',primary,error,edit)
 
 def menu_frame(view,motion,now):
     _,selected,state,error,_=view
