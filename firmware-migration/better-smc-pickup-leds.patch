@@ -1,0 +1,171 @@
+diff --git a/firmware/app/controller.c b/firmware/app/controller.c
+index a9c8de6..8766a7c 100644
+--- a/firmware/app/controller.c
++++ b/firmware/app/controller.c
+@@ -515,6 +515,9 @@ const struct variant *variant_start(void)
+     scan_init(&scan, &scan_default_params, sink, &queue); /* before ctl_init(): it sets the light */
+ #if RASPISYNC_COMPAT
+     scan.shift_breathing = true;
++    /* BT LED: scan_led_pos[CORE_BTN_BT] = 0x23. Also remove its unlit glow. */
++    unsigned bt = scan_led_pos[CORE_BTN_BT];
++    scan.led_glow[bt & 0x0fu] &= (uint16_t)~(1u << (bt >> 4));
+ #endif
+     ctl_init(&ctl, &config, &queue, &midi_out, &ctl_ops); /* draws every LED */
+     if (stored)
+diff --git a/firmware/core/core.c b/firmware/core/core.c
+index ed611fd..0aee8d4 100644
+--- a/firmware/core/core.c
++++ b/firmware/core/core.c
+@@ -436,6 +436,45 @@ SMC_HOT static void set_indication(struct core *c, struct core_fader *f, uint8_t
+     }
+ }
+ 
++#if RASPISYNC_COMPAT
++/* Host references are quantized 7-bit values arriving asynchronously. Keep
++ * an acquired fader dark during motion; only re-arm after stable mismatch.
++ * A never-acquired fader still signals a genuine initial mismatch at once. */
++#define RS_PICKUP_NEAR 2
++#define RS_PICKUP_SETTLE_US 180000u
++SMC_HOT static void raspisync_pickup_check(struct core *c, unsigned n)
++{
++    uint8_t bit = (uint8_t)(1u << n);
++    struct core_fader *f = &c->fader[n];
++    if (!(c->raspisync_fader_valid & bit) || !f->have_pos)
++        return;
++    /* Match the host's two-step tolerance in the preset's 7-bit space. */
++    int physical = ((uint32_t)f->pos * 127u + CORE_FADER_MAX / 2u) / CORE_FADER_MAX;
++    int target = ((uint32_t)c->raspisync_fader_ref[n] * 127u + CORE_FADER_MAX / 2u) / CORE_FADER_MAX;
++    int d = physical - target;
++    unsigned diff = (unsigned)(d < 0 ? -d : d);
++    bool was = (c->raspisync_fader_mismatch & bit) != 0;
++    bool mismatch = was;
++    if (!(c->raspisync_fader_seen & bit)) {
++        c->raspisync_fader_seen |= bit;
++        mismatch = diff > RS_PICKUP_NEAR;
++    } else if (diff <= RS_PICKUP_NEAR) {
++        mismatch = false;
++    } else if (!was && diff > RS_PICKUP_NEAR &&
++               since(c, f->g.last_us) >= RS_PICKUP_SETTLE_US &&
++               since(c, c->raspisync_fader_ref_us[n]) >= RS_PICKUP_SETTLE_US) {
++        mismatch = true;
++    }
++    if (mismatch != was) {
++        if (mismatch)
++            c->raspisync_fader_mismatch |= bit;
++        else
++            c->raspisync_fader_mismatch &= (uint8_t)~bit;
++        c->leds_dirty = 1;
++    }
++}
++#endif
++
+ SMC_HOT static void timers(struct core *c)
+ {
+     uint32_t g = gesture_us(c);
+@@ -622,7 +661,7 @@ SMC_HOT static void on_fader(struct core *c, unsigned n, unsigned pos)
+     f->pos = (uint16_t)pos;
+     f->have_pos = 1;
+ #if RASPISYNC_COMPAT
+-    c->leds_dirty = 1;
++    raspisync_pickup_check(c, n);
+ #endif
+     note_shift_use(c);
+     if (fresh)
+@@ -970,9 +1009,12 @@ SMC_HOT static void on_midi_in(struct core *c, unsigned tr, const uint8_t *m)
+         return;
+     }
+     if (tr == CORE_FROM_USB && ch < 8 && (m[0] & 0xF0u) == 0xE0) {
+-        c->raspisync_fader_ref[ch] = (uint16_t)(d1 | d2 << 7);
++        uint16_t ref = (uint16_t)(d1 | d2 << 7);
++        if (!(c->raspisync_fader_valid & (1u << ch)) || c->raspisync_fader_ref[ch] != ref)
++            c->raspisync_fader_ref_us[ch] = c->now_us;
++        c->raspisync_fader_ref[ch] = ref;
+         c->raspisync_fader_valid |= (uint8_t)(1u << ch);
+-        c->leds_dirty = 1;
++        raspisync_pickup_check(c, ch);
+         return;
+     }
+ #endif
+@@ -1009,16 +1051,16 @@ SMC_HOT static void on_midi_in(struct core *c, unsigned tr, const uint8_t *m)
+ 
+ SMC_HOT static uint8_t led_state(const struct core *c, unsigned led)
+ {
++#if RASPISYNC_COMPAT
++    /* USB-focused build: suppress BT indicator, not Bluetooth functionality. */
++    if (led == CORE_BTN_BT)
++        return CORE_LED_OFF;
++#endif
+     if ((int)led == c->flash_led)
+         return CORE_LED_FAST;
+ #if RASPISYNC_COMPAT
+-    if (led >= CORE_BUTTONS) {
+-        unsigned n = led - CORE_BUTTONS;
+-        if (!(c->raspisync_fader_valid & (1u << n)) || !c->fader[n].have_pos)
+-            return CORE_LED_OFF;
+-        int diff = (int)c->fader[n].pos - (int)c->raspisync_fader_ref[n];
+-        return diff > 128 || diff < -128 ? CORE_LED_SLOW : CORE_LED_OFF;
+-    }
++    if (led >= CORE_BUTTONS)
++        return (c->raspisync_fader_mismatch & (1u << (led - CORE_BUTTONS))) ? CORE_LED_SLOW : CORE_LED_OFF;
+     if (led < CORE_BTN_BT)
+         return (c->raspisync_led_bits >> led) & 1u ? CORE_LED_ON : CORE_LED_OFF;
+ #else
+@@ -1286,6 +1328,10 @@ SMC_HOT void core_event(struct core *c, const struct core_event *ev)
+     bool ok = true;
+     switch (ev->type) {
+     case CORE_EV_TICK:
++#if RASPISYNC_COMPAT
++        for (unsigned n = 0; n < CORE_STRIPS; n++)
++            raspisync_pickup_check(c, n);
++#endif
+         break;
+     case CORE_EV_BUTTON:
+         if ((ok = ev->index < CORE_BUTTONS))
+diff --git a/firmware/core/core.h b/firmware/core/core.h
+index e9f145b..cc8ff99 100644
+--- a/firmware/core/core.h
++++ b/firmware/core/core.h
+@@ -181,6 +181,9 @@ struct core {
+     uint64_t raspisync_led_bits;
+     uint16_t raspisync_fader_ref[8];
+     uint8_t raspisync_fader_valid;
++    uint8_t raspisync_fader_seen;
++    uint8_t raspisync_fader_mismatch;
++    uint32_t raspisync_fader_ref_us[8];
+ #endif
+ 
+     /* Bluetooth (SPEC §5.5): none after core_init(), until the platform says it has it
+diff --git a/firmware/tests/test_core.c b/firmware/tests/test_core.c
+index 55184ab..f0700c4 100644
+--- a/firmware/tests/test_core.c
++++ b/firmware/tests/test_core.c
+@@ -1554,6 +1554,29 @@ static void test_raspisync_compat(void)
+     CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_SLOW);
+     fader(0, CORE_FADER_MAX);
+     CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    /* Delayed quantized feedback must not blink a fader that is in motion. */
++    fader(0, P(80));
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    wait_ms(50);
++    midi_in(0xE0, P(80) & 127, P(80) >> 7);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    fader(0, P(50));
++    wait_ms(50);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    midi_in(0xE0, P(50) & 127, P(50) >> 7);
++    wait_ms(200);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    /* A real stationary target change must still re-arm pickup. */
++    midi_in(0xE0, P(100) & 127, P(100) >> 7);
++    wait_ms(179);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    wait_ms(1);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_SLOW);
++    fader(0, P(70));
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_SLOW);
++    fader(0, P(100));
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    CHECK_EQ(led[CORE_BTN_BT], CORE_LED_OFF);
+     press(CORE_BTN_SHIFT);
+     tap(CORE_BTN_UP);
+     CHECK_EQ(C.page, 0);

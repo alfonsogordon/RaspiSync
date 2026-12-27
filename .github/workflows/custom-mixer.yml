@@ -1,7 +1,7 @@
 name: RaspiSync SMC-Mixer candidate
 on:
   push:
-    branches: [development/custom-mixer-firmware]
+    branches: [development/custom-mixer-firmware, development/mixer-led-stability]
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,10 @@ jobs:
           cd "$RUNNER_TEMP/bsm"
           git apply --check "$GITHUB_WORKSPACE/firmware-migration/better-smc-v0.1.3-raspisync.patch"
           git apply "$GITHUB_WORKSPACE/firmware-migration/better-smc-v0.1.3-raspisync.patch"
+          if test -f "$GITHUB_WORKSPACE/firmware-migration/better-smc-pickup-leds.patch"; then
+            git apply --check "$GITHUB_WORKSPACE/firmware-migration/better-smc-pickup-leds.patch"
+            git apply "$GITHUB_WORKSPACE/firmware-migration/better-smc-pickup-leds.patch"
+          fi
       - name: Firmware host tests and install planner
         run: |
           cd "$RUNNER_TEMP/bsm"
@@ -70,6 +74,9 @@ jobs:
           cd ..
           cp "$GITHUB_WORKSPACE/firmware-migration/raspisync-preset.json" .
           cp "$GITHUB_WORKSPACE/firmware-migration/CUSTOM-MIXER.md" .
+          if test -f "$GITHUB_WORKSPACE/firmware-migration/MIXER-LED-STABILITY.md"; then
+            cp "$GITHUB_WORKSPACE/firmware-migration/MIXER-LED-STABILITY.md" .
+          fi
           printf 'RaspiSync commit: %s\nUpstream: 900317486146683e0e75f813813b66872169d532\nFlags: BLE=1 RASPISYNC_COMPAT=1\nHardware not tested.\n' "$GITHUB_SHA" > RASPISYNC-BUILD.txt
           sha256sum raspisync-preset.json package/firmware/*.bin > CANDIDATE-SHA256SUMS
       - name: Upload validated candidate
