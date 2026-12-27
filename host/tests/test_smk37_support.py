@@ -38,6 +38,69 @@ class Port:
 def cc(control, value, channel=0):
     return mido.Message('control_change', channel=channel, control=control, value=value)
 
+class TestShrubLocal(unittest.TestCase):
+    HELLO = tuple(bytes.fromhex('08003b272d40077f03000000013a000056322e373400'))
+
+    def setUp(self):
+        self.port = Port()
+        self.local = host.ShrubLocalControl(self.port)
+
+    def reply(self, opcode, data, rc=0, seq=None):
+        seq = self.local.sequence if seq is None else seq
+        return self.local.receive(mido.Message('sysex', data=(0x22, 0x24, 0x35, opcode+16, seq, rc) + tuple(data)), 0.1)
+
+    def handshake(self, desired=False):
+        self.local.tick(desired, 0)
+        self.assertEqual(tuple(self.port.messages[-1].data), (0x22,0x24,0x35,0x20,81))
+        self.assertTrue(self.reply(0x20,self.HELLO))
+        self.local.tick(desired, .1)
+
+    def test_verified_commands_and_ack_guard(self):
+        self.handshake()
+        self.assertEqual(tuple(self.port.messages[-1].data), (0x22,0x24,0x35,0x23,82,0,5,127,5,109,0,0,0,0))
+        self.assertFalse(self.local.external_ready())
+        self.assertFalse(self.reply(0x23,(1,0),seq=81))
+        self.assertTrue(self.reply(0x23,(1,0)))
+        self.assertTrue(self.local.external_ready())
+        self.local.tick(True,.2)
+        self.assertFalse(self.local.external_ready())
+        self.assertEqual(tuple(self.port.messages[-1].data), (0x22,0x24,0x35,0x23,83,0,5,127,5,109,100,0,0,0))
+        self.reply(0x23,(2,0))
+        self.local.tick(True,.3)
+        self.assertEqual(len(self.port.messages),3)
+        self.assertTrue(self.local.confirmed)
+
+    def test_unknown_version_never_writes(self):
+        self.local.tick(False,0)
+        self.reply(0x20,self.HELLO[:-1]+(49,0))
+        self.local.tick(False,1)
+        self.assertEqual(len(self.port.messages),1)
+        self.assertFalse(self.local.external_ready())
+
+    def test_route_change_during_pending_write(self):
+        self.handshake(True)
+        self.local.tick(False,.2)
+        self.assertFalse(self.local.external_ready())
+        self.reply(0x23,(1,0))
+        self.local.tick(False,.3)
+        self.assertFalse(self.local.external_ready())
+        self.reply(0x23,(2,0))
+        self.assertTrue(self.local.external_ready())
+
+    def test_timeout_and_negative_reply_no_external_notes(self):
+        self.handshake()
+        self.reply(0x23,(),rc=1)
+        self.assertFalse(self.local.external_ready())
+        self.local.tick(False,1.2)
+        self.local.tick(False,2.0)
+        self.assertFalse(self.local.external_ready())
+
+    def test_route_policy(self):
+        self.assertTrue(self.local.local_for_route('smk37'))
+        for route in (None,'black','white'):
+            self.assertFalse(self.local.local_for_route(route))
+
+
 class TestSMK37(unittest.TestCase):
     def setUp(self):
         self.fm = Port()
@@ -129,6 +192,20 @@ class TestSMK37(unittest.TestCase):
         b.mixer(cc(58, 127))
         b.mixer(cc(30, 31))
         self.assertEqual(len(self.fm.messages), 3)
+
+    def test_all_six_mixer_cutoffs_use_independent_engine_parameters(self):
+        b = self.bridge
+        for st in b.cutoff_state():
+            st.update(sound=(0, 0), param=144, target=80)
+        b.mixer(cc(58, 127))
+        for i in range(6):
+            for v in (10, 80):
+                b.mixer(cc(30+i, v))
+        self.assertEqual(self.fm.messages, [])
+        for i in range(6):
+            b.mixer(cc(30+i, 90))
+        self.assertEqual([tuple(m.data) for m in self.fm.messages],
+                         [host.SKIFF_PREFIX + (31,64+i,16,90,64) for i in range(6)])
 
     def test_cutoff_requires_supported_engine_readback(self):
         b = self.bridge

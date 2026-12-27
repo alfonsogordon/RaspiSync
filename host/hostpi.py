@@ -1030,6 +1030,102 @@ class Bridge:
 
 
 
+class ShrubLocalControl:
+    """Non-blocking, hardware-verified LOCAL setting for Shrub V2.74.
+
+    Keep MIDI clock in the existing worker. The keyboard input router consumes
+    only matching editor replies; one outstanding request at a time, bounded
+    retry on a new route/reconnect. No patch reset, watch or generic write API.
+    """
+    PREFIX = (0x22, 0x24, 0x35)
+
+    def __init__(self, port):
+        self.port = port
+        self.sequence = 80
+        self.supported = None
+        self.confirmed = None
+        self.desired = None
+        self.pending = None
+        self.attempts = 0
+        self.retry_at = 0.0
+
+    def _send(self, cmd, args, state, now):
+        self.sequence = (self.sequence + 1) & 127
+        self.attempts += 1
+        self.pending = (cmd, self.sequence, state, now + 0.65)
+        try:
+            self.port.send(mido.Message('sysex', data=self.PREFIX + (cmd, self.sequence) + args))
+        except (OSError, RuntimeError):
+            self.pending = None
+            self.confirmed = None
+            self.retry_at = now + 1.0
+            log('SMK37 LOCAL send failed')
+
+    def tick(self, desired, now):
+        if desired != self.desired:
+            self.desired = desired
+            self.attempts = 0
+            self.retry_at = now
+        if self.pending is not None:
+            if now < self.pending[3]:
+                return
+            self.pending = None
+            self.confirmed = None
+            self.retry_at = now + 1.0
+            log('SMK37 LOCAL reply timed out')
+        if self.supported is False or self.confirmed is desired:
+            return
+        if self.attempts >= 3 or now < self.retry_at:
+            return
+        if self.supported is None:
+            self._send(0x20, (), None, now)
+        else:
+            # Only values independently captured and confirmed on hardware.
+            # 492, four bytes; SET_PARAMS flags=0 (no reset or hold).
+            packed = (0, 5, 127, 5, 109, 100 if desired else 0, 0, 0, 0)
+            self._send(0x23, packed, desired, now)
+
+    def receive(self, msg, now):
+        if msg.type != 'sysex' or self.pending is None:
+            return False
+        data = tuple(msg.data)
+        cmd, seq, state, _ = self.pending
+        if len(data) < 6 or data[:5] != self.PREFIX + (cmd + 0x10, seq):
+            return False
+        self.pending = None
+        if data[5] != 0:
+            self.confirmed = None
+            self.retry_at = now + 1.0
+            log('SMK37 LOCAL request rejected:', data[5])
+            return True
+        if cmd == 0x20:
+            # Captured protocol 8, firmware V2.74. Unknown builds get no writes.
+            payload = data[6:]
+            self.supported = (len(payload) >= 17 and payload[:2] == (8, 0)
+                              and bytes(payload[16:]) == b'V2.74\0')
+            self.attempts = 0
+            self.retry_at = now
+            log('SMK37 LOCAL protocol:', 'verified V2.74' if self.supported else 'unsupported firmware; no writes')
+        elif cmd == 0x23:
+            if len(data) < 8:
+                self.confirmed = None
+                self.retry_at = now + 1.0
+                log('SMK37 LOCAL reply missing generation')
+            else:
+                self.confirmed = state
+                self.attempts = 0
+                self.retry_at = now
+                log('SMK37 LOCAL acknowledged:', 'ON' if state else 'OFF')
+        return True
+
+    def external_ready(self):
+        return self.desired is False and self.confirmed is False and self.pending is None
+
+    @staticmethod
+    def local_for_route(route):
+        return route == 'smk37'
+
+
 class ShrubKeyboard:
     """Standard MIDI messages, with M32 knobs mapped to Shrub's factory CC map."""
     KNOB_MAP = {14:74, 15:71, 16:20, 17:21, 18:73, 19:72, 20:94, 21:91}
@@ -1398,6 +1494,7 @@ def connect_and_run(control):
     bridge = None
     shrub = None
     smk_synth = None
+    smk_local = None
     route = None
     hid = None
     last_scan = -10
@@ -1417,7 +1514,7 @@ def connect_and_run(control):
         'smc_out': ('SINCO SMC-Mixer-Master', False),
     }
     def detach(key):
-        nonlocal bridge, shrub, smk_synth, route, hid
+        nonlocal bridge, shrub, smk_synth, smk_local, route, hid
         if key not in ports:
             return
         if key in ('kb', 'shrub') and shrub is not None:
@@ -1429,6 +1526,7 @@ def connect_and_run(control):
                 smk_synth.release()
             control.remove_output('smk37')
             smk_synth = None
+            smk_local = None
         if key == 'shrub':
             control.remove_output('white')
             shrub = None
@@ -1516,6 +1614,7 @@ def connect_and_run(control):
                                     control.add_output('white', port)
                                 elif key == 'smk_out':
                                     smk_synth = ShrubKeyboard(port)
+                                    smk_local = ShrubLocalControl(port)
                                     control.add_output('smk37', port)
                                 elif key == 'fm':
                                     control.add_output('black', port)
@@ -1559,6 +1658,8 @@ def connect_and_run(control):
                 route = next_route
                 control.report_route(route)
                 log('Keyboard destination:', route or 'none')
+            if smk_local is not None:
+                smk_local.tick(smk_local.local_for_route(route), now)
             for key in ('kb', 'smc', 'fm_in', 'shrub_in'):
                 if key not in ports:
                     continue
@@ -1574,8 +1675,16 @@ def connect_and_run(control):
                                 display_event('activity', now)
                                 last_display_activity = now
                         kind = keyboard_kind(ports[key][0]) if key == 'kb' else None
-                        if kind == 'smk37' and not smk37_expression(msg):
-                            continue
+                        if kind == 'smk37':
+                            if smk_local is not None and smk_local.receive(msg, now):
+                                continue
+                            if not smk37_expression(msg):
+                                continue
+                            # Its own synth plays physical keys locally, never
+                            # return arp-processed MIDI to the same keyboard.
+                            # External routing waits for acknowledged LOCAL OFF.
+                            if route not in ('black', 'white') or smk_local is None or not smk_local.external_ready():
+                                continue
                         if control.transport_message(key, msg):
                             continue
                         if key == 'shrub_in':

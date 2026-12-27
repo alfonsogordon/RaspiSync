@@ -1,0 +1,81 @@
+name: RaspiSync SMC-Mixer candidate
+on:
+  push:
+    branches: [development/custom-mixer-firmware]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Host regression tests
+        run: python3 -m unittest discover -s host/tests -q
+      - name: Fetch and patch pinned upstream source
+        run: |
+          git init "$RUNNER_TEMP/bsm"
+          git -C "$RUNNER_TEMP/bsm" fetch --depth=1 https://github.com/doctorsolberg/better-smc-mixer.git 900317486146683e0e75f813813b66872169d532
+          git -C "$RUNNER_TEMP/bsm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/bsm" rev-parse HEAD)" = 900317486146683e0e75f813813b66872169d532
+          cd "$RUNNER_TEMP/bsm"
+          git apply --check "$GITHUB_WORKSPACE/firmware-migration/better-smc-v0.1.3-raspisync.patch"
+          git apply "$GITHUB_WORKSPACE/firmware-migration/better-smc-v0.1.3-raspisync.patch"
+      - name: Firmware host tests and install planner
+        run: |
+          cd "$RUNNER_TEMP/bsm"
+          make -C firmware -j2 ../build/host/test_input ../build/host/test_input_step50 ../build/host/test_core
+          build/host/test_input
+          build/host/test_input_step50
+          build/host/test_core
+          make -C firmware BUILD=../build/raspisync HOST_CFLAGS='-std=gnu11 -Wall -Wextra -Werror -O2 -g -fno-common -D_GNU_SOURCE -DRASPISYNC_COMPAT=1' ../build/raspisync/test_core
+          build/raspisync/test_core
+          python3 -I tools/image/test_installplan.py
+      - name: Fetch checksum-verified JieLi toolchain and pinned SDK
+        run: |
+          cd "$RUNNER_TEMP/bsm"
+          tools/env/fetch_deps.sh
+      - name: Compile and validate device image
+        run: |
+          cd "$RUNNER_TEMP/bsm"
+          BLE=1 tools/env/build_app.sh -B RASPISYNC_COMPAT=1
+          sha256sum build/app-ble/app.bin build/app-ble/app.smclog.json > "$RUNNER_TEMP/first.sha256"
+          BLE=1 tools/env/build_app.sh -B RASPISYNC_COMPAT=1
+          sha256sum -c "$RUNNER_TEMP/first.sha256"
+      - name: Assemble candidate with matching editor
+        run: |
+          cd "$RUNNER_TEMP/bsm"
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, "tools/release")
+          import release
+          dest = os.path.join(os.environ["RUNNER_TEMP"], "candidate", "package")
+          app = "build/app-ble/app.bin"
+          dictionary = "build/app-ble/app.smclog.json"
+          imgs = {"controller-ble": {"bin": app, "dict": dictionary,
+                  "sha256": release.sha256(app), "dict_sha256": release.sha256(dictionary),
+                  "build_id": json.load(open(dictionary))["build_id"]}}
+          files = release.pack(dest, imgs)
+          findings, notes = release.scan(dest, files)
+          print("Publication checks:", findings, notes)
+          assert not findings
+          manifest = json.load(open(os.path.join(dest, "manifest.json")))
+          assert manifest["install"]["app"] == "firmware/controller-ble.bin"
+          assert manifest["install"]["cfg"] == "firmware/cfg_tool.bin"
+          PY
+          cd "$RUNNER_TEMP/candidate/package"
+          sha256sum -c SHA256SUMS
+          cd ..
+          cp "$GITHUB_WORKSPACE/firmware-migration/raspisync-preset.json" .
+          cp "$GITHUB_WORKSPACE/firmware-migration/CUSTOM-MIXER.md" .
+          printf 'RaspiSync commit: %s\nUpstream: 900317486146683e0e75f813813b66872169d532\nFlags: BLE=1 RASPISYNC_COMPAT=1\nHardware not tested.\n' "$GITHUB_SHA" > RASPISYNC-BUILD.txt
+          sha256sum raspisync-preset.json package/firmware/*.bin > CANDIDATE-SHA256SUMS
+      - name: Upload validated candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: raspisync-smc-mixer-candidate
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 14
