@@ -1,0 +1,25 @@
+{
+  "parameter": 492,
+  "samples": [
+    {
+      "requested": "OFF",
+      "ack": true,
+      "generation": 2043,
+      "changed": [],
+      "screen_confirmed": true
+    },
+    {
+      "requested": "ON",
+      "ack": true,
+      "generation": 2045,
+      "changed": [],
+      "screen_confirmed": true
+    }
+  ],
+  "ports": {
+    "in": "M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0",
+    "out": "M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0"
+  },
+  "protocol": 8,
+  "hello": "08003b272d40077f03000000013a000056322e373400"
+}
