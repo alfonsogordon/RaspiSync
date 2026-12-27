@@ -1,0 +1,32 @@
+{
+  "parameter": 492,
+  "samples": [
+    {
+      "manual": "ON",
+      "changed": [],
+      "patch": []
+    },
+    {
+      "manual": "OFF",
+      "changed": [
+        "00000000",
+        "00000000"
+      ],
+      "patch": []
+    },
+    {
+      "manual": "ON",
+      "changed": [
+        "64000000",
+        "64000000"
+      ],
+      "patch": []
+    }
+  ],
+  "ports": {
+    "in": "M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0",
+    "out": "M-VAVE SMK-37:M-VAVE SMK-37 MIDI 1 20:0"
+  },
+  "protocol": 8,
+  "hello": "08003b272d40077f03000000013a000056322e373400"
+}
