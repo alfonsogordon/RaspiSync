@@ -122,7 +122,8 @@ def custom_mixer_port(name):
     # Explicit opt-in is mandatory because its unpatched firmware is incompatible.
     n = name.lower().strip()
     return n == 'smc-mixer' or (
-        n.startswith('smc-mixer:smc-mixer midi 1 ') and n.endswith(':0'))
+        n.startswith(('smc-mixer:smc-mixer midi 1 ', 'smc-mixer:smc-mixer ')) and n.endswith(':0')
+        and 'config' not in n)
 
 
 def mixer_matches(names, input_name=None):
