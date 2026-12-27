@@ -85,33 +85,14 @@ FRAME_INTERVAL = 1/40
 RING_STEPS = 32
 FPS_LOG = os.getenv('RASPISYNC_DISPLAY_FPS_LOG','1') == '1'
 FONT_PATH = '/usr/share/fonts/truetype/dejavu/'
-BPM_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',72)
 LABEL_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',12)
 ROUTE_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',17)
 
-# One full-colour phosphor palette, independent of keyboard destination.
-Y,X = np.mgrid[-1:1:240j,-1:1:240j].astype(np.float32)
-R = np.hypot(X,Y)
-ANGLE = (np.arctan2(Y,X)+math.pi*2+math.pi/2)%math.tau
-SCAN = np.broadcast_to(np.where(np.arange(240)%3==0,.70,1.)[:,None],(240,240))
 def scan_mask():
     row = Image.new("RGB",(1,240))
     row.putdata([(255-25*PROFILE["scan_strength"],)*3 if y%3==0 else (255,)*3 for y in range(240)])
     return row.resize((240,240), getattr(Image,"Resampling",Image).NEAREST)
 SCAN_MASK = scan_mask()
-
-def tint(im):
-    # Keep the existing full-colour dashboard for the default Chaos palette.
-    if THEMES["active"]=="chaos" and (PROFILE["primary"],PROFILE["secondary"])==fx.COLORS["chaos"]:
-        return im
-    a,b = ImageColor.getrgb(PROFILE["primary"]),ImageColor.getrgb(PROFILE["secondary"])
-    gray=im.convert("L")
-    # Map luminance through both custom phosphor colours; preserve black.
-    return Image.merge("RGB",tuple(gray.point(channel) for channel in tint_lut(a,b)))
-
-@lru_cache(maxsize=8)
-def tint_lut(a,b):
-    return tuple(tuple(round(a[c]*min(1,v/150)) if v<150 else round(a[c]+(b[c]-a[c])*(v-150)/105) for v in range(256)) for c in range(3))
 
 def refresh_theme():
     global THEMES, PROFILE, SCAN_MASK
@@ -122,18 +103,9 @@ def refresh_theme():
     THEMES=new; PROFILE=profile
     if not changed: return False
     SCAN_MASK=scan_mask()
-    for render in (scan_overlay,render_crt,face_art,render_idle,idle_background,eye_sprite,play_sprite):
+    for render in (scan_overlay,render_crt,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
         render.cache_clear()
     return True
-VIGNETTE = np.clip(1-R**2,0,1)
-BG = Image.fromarray(np.stack([5+VIGNETTE*3,9+VIGNETTE*9,16+VIGNETTE*11],axis=-1).astype(np.uint8))
-CORE = np.exp(-((R-.94)/.018)**2)
-HALO = np.exp(-((R-.94)/.075)**2)
-PALETTE = np.array([(255,83,155),(255,179,69),(76,240,184),(64,191,255),(255,83,155)],dtype=np.float32)
-sector = ANGLE/math.tau*4
-segment = np.minimum(sector.astype(np.intp),3)
-fraction = (sector-segment)[:,:,None]
-RING_RGB = PALETTE[segment]*(1-fraction)+PALETTE[segment+1]*fraction
 CYAN=(110,237,255)
 PINK=(255,103,179)
 AMBER=(255,186,79)
@@ -141,59 +113,56 @@ MINT=(110,247,185)
 
 @lru_cache(maxsize=RING_STEPS*2+1)
 def crt_ring(step, accent=False):
-    if step < 0:
-        gain = CORE*.24+HALO*.055
-    else:
-        p = step/(RING_STEPS-1)
-        energy = (1-p)**1.8
-        # A bright moving sweep follows the beat; the whole ring blooms on beat one.
-        dist = np.angle(np.exp(1j*(ANGLE-p*math.tau)))
-        sweep = np.exp(-(dist/.38)**2)
-        gain = CORE*(.24+(.68 if accent else .46)*energy+.65*sweep)
-        gain += HALO*(.055+(.25 if accent else .14)*energy+.18*sweep)
-    return Image.fromarray(np.clip(RING_RGB*gain[:,:,None],0,255).astype(np.uint8))
-
-@lru_cache(maxsize=24)
-def bpm_layer(label):
-    mask = Image.new('L',(240,240))
-    ImageDraw.Draw(mask).text((120,105),label,font=BPM_FONT,anchor='mm',fill=255)
-    im = Image.new('RGB',(240,240))
-    for m,c in ((mask.filter(ImageFilter.GaussianBlur(7)),(22,70,105)),
-                (mask.filter(ImageFilter.GaussianBlur(2)),(40,155,204)),
-                (mask,(174,245,255))):
-        im.paste(c,(0,0),m)
+    # Compact watch-style progress rail, composited from pre-rendered frames.
+    a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
+    im=Image.new('RGB',(240,240)); d=ImageDraw.Draw(im)
+    d.ellipse((5,5,234,234),outline=mix_colour((0,0,0),a,.24),width=2)
+    for i in range(60):
+        angle=i*math.tau/60
+        r=108 if i%15==0 else 112
+        colour=mix_colour((0,0,0),a,.34 if i%15==0 else .16)
+        d.line((120+r*math.sin(angle),120-r*math.cos(angle),
+                120+115*math.sin(angle),120-115*math.cos(angle)),fill=colour)
+    if step>=0:
+        end=max(2,round(360*step/(RING_STEPS-1)))
+        for start in range(0,end,6):
+            d.arc((5,5,234,234),start-90,min(start+7,end)-90,
+                  fill=mix_colour(a,b,start/360),width=3 if accent else 2)
     return im
 
 def route_label(route,target):
     return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB','smk37':'SMK37 / SHRUB'}.get(route,'NO SYNTH')
 
-
 def keyboard_status(keyboard,layer):
     return (keyboard or 'NO KEYS') + (' / '+layer if layer else '')
 
+def friendly_route(route,target):
+    return 'Off' if target=='off' else {'black':'Skiff','white':'FM-1 / Shrub','smk37':'SMK37 / Shrub'}.get(route,'No synth')
 
 @lru_cache(maxsize=24)
 def crt_dashboard(label,route,playing,beat_index,offline,error,keyboard=None,layer=None,target=None):
-    im = ImageChops.add(BG,bpm_layer(label))
-    d = ImageDraw.Draw(im)
-    d.text((120,52),'BPM',font=LABEL_FONT,anchor='mm',fill=CYAN)
+    im=Image.new('RGB',(240,240),(5,7,10)); d=ImageDraw.Draw(im)
+    a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
+    dim=mix_colour((5,7,10),a,.58)
+    status='HOST OFFLINE' if offline else 'CONTROL ERROR' if error else 'PLAYING' if playing else 'STOPPED'
+    fit_text(d,status,(120,53),wheel_font(11,True),
+             (255,148,112) if offline or error else a if playing else dim,152)
+    d.text((120,103),label,font=wheel_font(64,True),anchor='mm',fill=(242,247,251))
+    d.text((120,141),'BPM',font=wheel_font(11,True),anchor='mm',fill=a)
     for i in range(4):
-        x = 93+i*18
-        active = playing and i == beat_index
-        c = (AMBER if i==0 else CYAN) if active else (29,65,77)
-        d.rounded_rectangle((x-5,149,x+5,155),radius=2,fill=c)
-    d.text((120,174),keyboard_status(keyboard,layer),font=LABEL_FONT,anchor='mm',fill=AMBER if layer=='CUTOFF' else (107,137,157))
-    destination = route_label(route,target)
-    d.text((120,192),destination,font=ROUTE_FONT,anchor='mm',fill=MINT if route else AMBER)
-    status = 'HOST OFFLINE' if offline else 'CONTROL ERROR' if error else 'PLAYING' if playing else 'STOPPED'
-    d.text((120,211),status,font=LABEL_FONT,anchor='mm',fill=AMBER if offline or error else PINK if playing else (112,145,163))
+        x=99+i*14
+        colour=b if playing and i==beat_index else mix_colour((5,7,10),a,.27)
+        d.rounded_rectangle((x-4,154,x+4,158),radius=2,fill=colour)
+    d.line((67,168,173,168),fill=mix_colour((5,7,10),a,.23))
+    fit_text(d,friendly_route(route,target),(120,184),wheel_font(17,True),b,170)
+    fit_text(d,keyboard_status(keyboard,layer),(120,203),wheel_font(10,True),
+             (255,190,85) if layer=='CUTOFF' else a,140)
     return im
 
 @lru_cache(maxsize=96)
 def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None):
-    base = crt_dashboard(str(round(bpm)) if bpm is not None else '--',route,playing,beat_index,offline,error,keyboard,layer,target)
-    ring = crt_ring(step,playing and beat_index==0)
-    return ImageChops.multiply(tint(ImageChops.add(base,ring)),SCAN_MASK)
+    base=crt_dashboard(str(round(bpm)) if bpm is not None else '--',route,playing,beat_index,offline,error,keyboard,layer,target)
+    return ImageChops.multiply(ImageChops.add(base,crt_ring(step,playing and beat_index==0)),SCAN_MASK)
 
 # Dim cached faces; static frames need no SPI refresh, animation max 6 fps.
 import random
@@ -321,17 +290,17 @@ def play_sprite(face):
 
 @lru_cache(maxsize=1)
 def idle_background():
-    return tint(ImageChops.add(BG.point(lambda p:p//2),crt_ring(-1).point(lambda p:p//2)))
+    return ImageChops.add(Image.new('RGB',(240,240),(5,7,10)),crt_ring(-1).point(lambda p:p//2))
 
 @lru_cache(maxsize=96)
 def render_idle(bpm,route,face,keyboard=None,layer=None,target=None):
     im=ImageChops.add(idle_background(),face_art(*face))
     d=ImageDraw.Draw(im)
     label = str(round(bpm)) if bpm is not None else '--'
-    d.text((120,45),label+' BPM',font=IDLE_FONT,anchor='mm',fill=ImageColor.getrgb(PROFILE['primary']))
-    destination=route_label(route,target)
-    d.text((120,188),destination,font=LABEL_FONT,anchor='mm',fill=ImageColor.getrgb(PROFILE['secondary']))
-    d.text((120,207),keyboard_status(keyboard,layer),font=LABEL_FONT,anchor='mm',fill=AMBER if layer=='CUTOFF' else (107,137,157))
+    d.text((120,45),label+' BPM',font=wheel_font(14,True),anchor='mm',fill=ImageColor.getrgb(PROFILE['primary']))
+    destination=friendly_route(route,target)
+    fit_text(d,destination,(120,184),wheel_font(17,True),ImageColor.getrgb(PROFILE['secondary']),166)
+    fit_text(d,keyboard_status(keyboard,layer),(120,203),wheel_font(10,True),AMBER if layer=='CUTOFF' else ImageColor.getrgb(PROFILE['primary']),140)
     return ImageChops.multiply(im,SCAN_MASK)
 
 # Physical encoder: BCM 17/27 (A/B), BCM 18 (push), active-low.
@@ -636,12 +605,12 @@ def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=F
         if distance>1.66: continue
         _,label,value=rows[n]
         y=120+44*offset
-        left=34+round(18*distance**1.65)
+        left=34+round(20*distance**1.65)
         right=206-round(18*distance**1.65)
         focus=max(0.,1-distance)
         fade=max(0.,1-distance/1.7)
         accent=mix_colour(a,b,min(1.,distance/1.7))
-        colour=mix_colour(black,accent,.43+.52*fade)
+        colour=mix_colour(black,accent,.58+.37*fade)
         colour=mix_colour(colour,(244,249,252),focus*.9)
         font=wheel_font(round(13+8*focus),focus>.55)
         if value:
@@ -669,7 +638,7 @@ def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=F
         pos=(frame/4)%count
         mid=-43+86*pos/count
         d.arc((10,10,230,230),mid,min(43,mid+max(5,70/count)),fill=b,width=2)
-    fit_text(d,header,(120,31),MENU_RING_FONT,a,142)
+    fit_text(d,header,(120,31),wheel_font(12,True),a,150)
     fit_text(d,error or ('TURN · PRESS DONE' if editing else hint),(120,200),MENU_SMALL,
              (255,145,125) if error else a,162)
     d.text((120,216),'HOLD: BACK',font=MENU_RING_FONT,anchor='mm',fill=mix_colour(black,b,.62))
@@ -708,14 +677,11 @@ def main_menu_image(selected,target,route,error,keyboard=None,visible=None,frame
     active_key=route if target=='auto' else target
     active=next((n for n,i in enumerate(visible) if EncoderControl.OPTIONS[i]==active_key),None)
     hint='PRESS: OPEN' if key=='themes' else 'PRESS: EXIT' if key=='back' else 'PRESS: SELECT'
-    return draw_carousel(rows,index,index*4 if frame is None else frame,(keyboard or 'KEYBOARD')+' ROUTING',
+    return draw_carousel(rows,index,index*4 if frame is None else frame,'KEYBOARD',
                          route_label(route,target),hint,PROFILE['primary'],error,active=active)
 
 # Warm only the static ring frames; no per-frame blur or firmware theme fades.
 crt_ring(-1)
-for accent_flag in (False,True):
-    for step in range(RING_STEPS):
-        crt_ring(step,accent_flag)
 
 encoder = None
 try:
@@ -777,7 +743,7 @@ try:
         if now < next_frame:
             time.sleep(next_frame-now)
             now=time.monotonic()
-        next_frame=max(next_frame+(FRAME_INTERVAL if playing else .05),now)
+        next_frame=max(next_frame+(FRAME_INTERVAL if playing or encoder.view[0] else .05),now+.002)
         while True:
             try:
                 kind, value = json.loads(sock.recv(1024))

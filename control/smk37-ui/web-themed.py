@@ -12,58 +12,59 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RaspiSync</title><style>
-*{box-sizing:border-box}body{margin:0;background:#091411;color:#d1f9e3;font:16px system-ui}
-main{max-width:720px;margin:auto;padding:20px}h1{color:#59f5a5;letter-spacing:3px}
-small{color:#9bbbaa}section{background:#10231b;border:1px solid #254d3c;border-radius:12px;padding:16px;margin:12px 0}
-h2{font-size:17px;color:#59f5a5;margin:0 0 10px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
-button{background:#59f5a5;color:#091411;border:0;border-radius:8px;padding:12px;font-weight:bold}
-
-body{font-family:ui-monospace,monospace;background:radial-gradient(ellipse at top,#173b2a,#07110d 75%);min-height:100vh}
-body.crt:after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(transparent 0 3px,#0003 3px 4px);z-index:10}
-body.crt main{animation:flicker 5s infinite;text-shadow:0 0 8px #59f5a544}
-@keyframes flicker{0%,94%,100%{opacity:1}95%{opacity:.94}96%{opacity:1}}
-section{box-shadow:inset 0 0 18px #59f5a50a,0 0 12px #0005}
-summary{cursor:pointer;color:#59f5a5;font-weight:bold}label{display:block;margin:12px 0}
-input,select{background:#091411;color:#d1f9e3;border:1px solid #397456;border-radius:5px;padding:9px;max-width:100%;font:inherit}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#888;margin-right:8px}.dot.ok{background:#59f5a5;box-shadow:0 0 10px #59f5a5}
-@media(prefers-reduced-motion:reduce){body.crt main{animation:none}}
-nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}nav button{background:#10231b;color:#59f5a5;border:1px solid #397456}nav button.active{background:#59f5a5;color:#091411}section[hidden]{display:none}#deviceCards section{margin:10px 0;background:#091411}#deviceCards small{color:#59f5a5}#deviceCards label{margin-bottom:0}label{display:flex;align-items:center;justify-content:space-between;gap:10px}label input,label select{width:48%}button{margin:3px 0}body.amber{filter:hue-rotate(-65deg)}body.blue{filter:hue-rotate(75deg)}
-body.crt:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:11;background:linear-gradient(180deg,transparent 0%,#8fffd509 45%,#b4fff324 50%,transparent 55%);background-size:100% 180px;background-repeat:no-repeat;animation:scanbeam 7s linear infinite;box-shadow:inset 0 0 70px #0008;border-radius:24px}
-@keyframes scanbeam{from{background-position:0 -180px}to{background-position:0 calc(100% + 180px)}}
-body.crt h1{text-shadow:1px 0 #ff448866,-1px 0 #00dfff88,0 0 18px #59f5a566}
-body.crt .dot.ok{animation:ledpulse 2s ease-in-out infinite}
-@keyframes ledpulse{50%{box-shadow:0 0 16px #59f5a5;opacity:.75}}
-body.multicolor{background:radial-gradient(ellipse at top,#172c3c,#090e19 75%);color:#dcecff}
-body.multicolor section{background:#111d2b;border-color:#34516b}
-body.multicolor h1,body.multicolor h2{color:#70e9ff}
-body.multicolor summary{color:#c7a0ff}
-body.multicolor nav button{color:#83d9ff;background:#152235;border-color:#34516b}
-body.multicolor nav button.active{background:#70e9ff;color:#091411}
-body.multicolor button{background:#70e9ff}
-body.multicolor input,body.multicolor select{background:#0b1523;border-color:#46647e;color:#dcecff}
-body.multicolor #deviceCards section{background:#0b1523}
-body.multicolor #deviceCards section:nth-child(even) h2{color:#c7a0ff}
-body.multicolor #deviceCards small{color:#72f5ac}
-body.multicolor #globalStatus{color:#ffd18a}
-@media(prefers-reduced-motion:reduce){body.crt:before,body.crt .dot.ok{animation:none}body.crt:before{background:none}}
-</style><main><button id='crt' style='float:right'>CRT ON</button><h1>RASPiSYNC</h1><small>WEB CONFIG / DEVELOPMENT 06</small>
-<nav id='tabs'></nav><section data-tab='Status'><h2>System status</h2><span class="dot" id="dot"></span><div id="status">Connecting...</div><p id="liveSummary">Keyboard routing: connecting...</p></section>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--primary:#28e6ff;--secondary:#ff28a0;--canvas:#080a0f;--surface:#11151d;--border:#292f3b;--text:#f0f3f7;--muted:#a1a9b8}
+body{margin:0;background:var(--canvas);color:var(--text);font:15px/1.5 system-ui,sans-serif;min-height:100vh}
+main{max-width:880px;margin:auto;padding:24px 20px 42px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:24px}
+h1{font-size:24px;letter-spacing:-.8px;margin:0}h1 span{color:var(--primary)}
+h2{font-size:16px;letter-spacing:-.2px;margin:0 0 14px}small{color:var(--muted)}
+section{background:var(--surface);border:1px solid var(--border);border-radius:18px;padding:20px;margin:12px 0}
+section[hidden]{display:none}
+nav{display:flex;gap:5px;overflow-x:auto;scrollbar-width:thin;padding:4px;background:#0c1016;border:1px solid var(--border);border-radius:14px;margin-bottom:20px}
+button,input,select{font:inherit}button{border:1px solid var(--border);background:#1c222d;color:var(--text);border-radius:10px;padding:10px 15px;font-weight:600;cursor:pointer;margin:3px 0}
+button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled){border-color:var(--primary)}
+nav button{flex:1;white-space:nowrap;background:transparent;border-color:transparent;color:var(--muted);margin:0}
+nav button.active{background:var(--primary);color:#080a0f}
+input,select{background:#0a0e14;color:var(--text);border:1px solid var(--border);border-radius:9px;padding:9px;max-width:100%;accent-color:var(--primary)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:3px}
+label{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0}label input,label select{width:48%}label input[type=checkbox]{width:22px;height:22px}input[type=color]{height:38px}
+label output{min-width:1.5em;color:var(--primary);text-align:right}
+summary{cursor:pointer;color:var(--text);font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#747e91;margin-right:6px}.dot.ok{background:var(--primary)}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;align-items:center}
+.tempo{display:flex;align-items:baseline;gap:9px;font-variant-numeric:tabular-nums}.tempo strong{font-size:clamp(54px,10vw,88px);font-weight:680;letter-spacing:-5px;line-height:1;color:var(--text)}.tempo span{color:var(--primary);font-size:12px;font-weight:700}
+.transport{font-size:12px;color:var(--primary);font-weight:650;text-transform:uppercase;letter-spacing:1.1px}
+.routeCard{border-left:2px solid var(--secondary);padding-left:22px}.routeCard label{display:block;font-size:12px;color:var(--muted);margin:0 0 12px}.routeCard select{display:block;width:100%;font-size:17px;margin-top:5px}
+.live-meta{color:var(--muted);font-size:13px;margin:8px 0 0;overflow-wrap:anywhere}
+#deviceCards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}#deviceCards section{margin:0;background:#0a0e14;padding:14px;border-radius:12px}#deviceCards small{color:var(--muted)}
+#deviceCards h2{overflow-wrap:anywhere}#fxSettings{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px}
+#fxSettings label:first-child{grid-column:1/-1;border-bottom:1px solid var(--border);padding-bottom:15px}
+#fxStatus{font-size:13px;color:var(--primary)}.draft-note{color:var(--muted);font-size:13px}
+body.crt:after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(transparent 0 3px,#0002 3px 4px);z-index:10}
+body.crt:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:11;background:linear-gradient(transparent,#ffffff0a,transparent);height:90px;animation:scanbeam 8s linear infinite}
+@keyframes scanbeam{from{transform:translateY(-100px)}to{transform:translateY(110vh)}}
+@media(prefers-reduced-motion:reduce){body.crt:before{animation:none;background:none}}
+@media(max-width:560px){main{padding:18px 12px}section{padding:16px}.hero{grid-template-columns:1fr;gap:14px}.routeCard{padding:14px 0 0;border-left:0;border-top:1px solid var(--border)}#fxSettings{grid-template-columns:1fr;gap:0}nav button{padding:10px 11px}}
+</style><main><header><h1>Raspi<span>Sync</span></h1><button id="crt">CRT ON</button></header>
+<nav id="tabs" aria-label="Dashboard"></nav>
+<section data-tab="Status">
+<div class="hero"><div><div id="transportState" class="transport">Connecting…</div><div class="tempo"><strong id="liveBpm">--</strong><span>BPM</span></div><p class="live-meta"><span class="dot" id="dot"></span><span id="status">Connecting…</span></p></div>
+<div class="routeCard"><label>Keyboard destination<select id="liveRoute" disabled><option value="off">Off</option></select></label><p id="liveRouting" class="live-meta" role="status">Connecting…</p></div></div>
+</section>
 <section data-tab="Devices"><h2 id="deviceCount">Connected devices</h2><div id="deviceCards">Detecting...</div><button id="refresh">Refresh</button><details><summary>Advanced diagnostics</summary><pre id="devices"></pre></details></section>
 <section data-tab="Assignments"><details open><summary>Control assignments</summary><p><small>Draft profile — saved in this browser only; not applied to MIDI engine.</small></p><div id="assignments"></div><button id="save">Save draft</button> <button id="reset">Reset draft</button> <button id="export">Export JSON</button><p id="saved"></p></details></section>
 <section data-tab="Clock"><details open><summary>Clock &amp; sync</summary><label>Clock source <select id="clock"><option>Internal</option><option>MIDI</option><option>Pico analogue</option></select></label><label>BPM <input id="bpm" type="number" min="20" max="300" value="120"></label><label>Analogue PPQN <select id="ppqn"><option>1</option><option>2</option><option>4</option><option>24</option></select></label><small>Draft settings only. Pico not required.</small></details></section>
 <div id="roles" hidden></div>
-<section data-tab="Routing"><h2>Live keyboard routing</h2>
-<label>Destination <select id="liveRoute" disabled><option value="auto">Auto</option><option value="off">Off</option></select></label>
-<p id="liveRouting" role="status">Connecting...</p><small>For SMK37 return routing, set LOCAL OFF and MIDI OUT NOTES to KEYS. Off stops routed notes, not local audio or clock.</small></section>
 <section data-tab="Routing"><h2>Draft MIDI routing</h2><div id="routing"></div></section>
 <section data-tab="Assignments"><h2>Control behaviour</h2><div id="behavior"></div></section>
 <section data-tab="Display"><h2>Live hardware theme &amp; FX</h2>
 <small>Changes apply to the Pi screen automatically; independent settings for every theme.</small>
 <div id="fxSettings"></div><button id="fxReset">Reset active theme</button><p id="fxStatus" role="status">Connecting…</p></section>
-<section data-tab="Display"><h2>Web appearance / draft options</h2><div id="display"></div></section>
-<section data-tab="Profiles"><h2>Profiles</h2><label>Profile name <input id="profile" maxlength="40" value="Default"></label><button id="saveProfile">Save named profile</button> <select id="profiles"></select> <button id="loadProfile">Load</button><p id="profileStatus"></p><small>Profiles are stored in this browser. AP setup is not yet enabled.</small></section>
-<section><button id="saveAll">Save all draft settings</button> <small id="globalStatus">Not applied to hardware</small></section>
-<small>Display FX and keyboard destination are live. Other MIDI assignments remain drafts only.</small></main>
+<section data-tab="Display"><h2>Draft display options</h2><div id="display"></div></section>
+<section data-tab="Profiles"><h2>Profiles</h2><label>Profile name <input id="profile" maxlength="40" value="Default"></label><button id="saveProfile">Save named profile</button> <select id="profiles"></select> <button id="loadProfile">Load</button><p id="profileStatus"></p><small>Profiles are stored in this browser; they do not change hardware routing.</small></section>
+<section data-tab="Profiles"><button id="saveAll">Save all draft settings</button></section><small id="globalStatus" role="status"></small>
+</main>
 <script>
 let busy=false;
 const defaults=[...Array.from({length:6},(_,i)=>['Fader '+(i+1),40+i]),['Master filter',46],['Master level',47],...Array.from({length:6},(_,i)=>['FX '+(i+1),30+i]),...Array.from({length:6},(_,i)=>['Mute '+(i+1),20+i]),...Array.from({length:6},(_,i)=>['Solo '+(i+1),70+i]),...Array.from({length:6},(_,i)=>['Select '+(i+1),76+i]),['Play',52],['Pause',53],['Record',54]];
@@ -75,9 +76,9 @@ const fields=[
 ['behavior','pickup','Fader pickup',['On','Off']],['behavior','shift','Shift mode',['Momentary','Toggle']],['behavior','shiftKnobs','Shift FX knobs',['Track filter','Delay','Reverb']],['behavior','masterFilter','Master filter',['HPF','LPF']],
 ['display','theme','Web theme',['Full colour','Green','Amber','Blue']],['display','brightness','Hardware brightness (draft)',['100%','75%','50%','25%']],['display','encoder','Encoder default',['BPM','Synth selection']]];
 for(const [group,id,name,opts] of fields){const l=document.createElement('label');l.textContent=name;const el=document.createElement(Array.isArray(opts)?'select':'input');el.id=id;if(Array.isArray(opts)){for(const v of opts)el.add(new Option(v,v))}else{el.value=opts;el.maxLength=100}l.append(el);by(group).append(l)}
-function theme(){document.body.classList.toggle('multicolor',by('theme').value==='Full colour');document.body.classList.toggle('amber',by('theme').value==='Amber');document.body.classList.toggle('blue',by('theme').value==='Blue')}
+function theme(){/* Live theme comes from the shared Pi profile, not a browser draft. */}
 by('theme').onchange=theme;
-for(const name of ['Status','Devices','Routing','Assignments','Clock','Display','Profiles']){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(s=>s.hidden=s.dataset.tab!==name);[...by('tabs').children].forEach(x=>x.classList.toggle('active',x===b))};by('tabs').append(b)}by('tabs').firstChild.click();
+for(const name of ['Status','Devices','Routing','Assignments','Clock','Display','Profiles']){const b=document.createElement('button');b.textContent=({Status:'Overview',Display:'Themes',Routing:'Routing draft',Assignments:'Mapping draft',Clock:'Clock draft'}[name]||name);b.onclick=()=>{document.querySelectorAll('[data-tab]').forEach(s=>s.hidden=s.dataset.tab!==name);[...by('tabs').children].forEach(x=>x.classList.toggle('active',x===b))};by('tabs').append(b)}by('tabs').firstChild.click();
 function load(){let d={};try{d=JSON.parse(localStorage.getItem('raspisync-draft')||'{}')}catch(e){}
 deviceRoles=d.deviceRoles||{};deviceNames=d.deviceNames||{};deviceFirmware=d.deviceFirmware||{};deviceSignature=null;
 by('assignments').replaceChildren();defaults.forEach(([name,cc],i)=>{const l=document.createElement('label');l.textContent=name+' · CC ';const n=document.createElement('input');n.type='number';n.min=0;n.max=127;n.required=true;n.id='cc'+i;n.value=d.cc?.[name]??cc;l.append(n);by('assignments').append(l)});
@@ -120,22 +121,23 @@ async function refresh(){
  finally{busy=false;}
 }
 document.getElementById('refresh').onclick=refresh;
-refresh();setInterval(refresh,5000);
+refresh();setInterval(refresh,10000);
 const liveRoute=by('liveRoute');
 let routeBusy=false,routeReading=false,routeEpoch=0;
 function renderLiveRoute(d){
- const available=[['auto','Auto'],['black','Black / Skiff'],['white','White / Shrub'],['smk37','SMK37 / Shrub'],['off','Off']].filter(([key])=>!['black','white','smk37'].includes(key)||d[key]);
+ const available=[['black','Skiff'],['white','FM-1 / Shrub'],['smk37','SMK37 / Shrub'],['off','Off']].filter(([key])=>!['black','white','smk37'].includes(key)||d[key]);
  const signature=available.map(([key])=>key).join(',');
  if(liveRoute.dataset.available!==signature){liveRoute.replaceChildren(...available.map(([key,label])=>new Option(label,key)));liveRoute.dataset.available=signature;}
- liveRoute.value=available.some(([key])=>key===d.target)?d.target:'';
+ const target=d.target==='auto'?(d.route||'off'):d.target;
+ liveRoute.value=available.some(([key])=>key===target)?target:'';
  const label=d.target==='off'?'Off':({black:'Black / Skiff',white:'White / Shrub',smk37:'SMK37 / Shrub'}[d.route]||'No synth');
  const line=(d.keyboard||'No keyboard')+' → '+label+' | Mixer: '+(d.mixer_layer||'Unavailable');
- by('liveRouting').textContent=line;by('liveSummary').textContent=line;
+ by('liveRouting').textContent=line;by('liveBpm').textContent=Number.isFinite(d.bpm)?d.bpm:'--';by('transportState').textContent=d.running?'Playing':'Stopped';
  liveRoute.disabled=false;
 }
 function routeUnavailable(){
  by('liveRouting').textContent='Live routing unavailable';
- by('liveSummary').textContent='Keyboard routing unavailable';
+ by('liveBpm').textContent='--';by('transportState').textContent='Unavailable';
  liveRoute.disabled=true;
 }
 async function readLiveRoute(){
@@ -154,7 +156,7 @@ liveRoute.onchange=async()=>{
  catch(e){routeUnavailable();}
  finally{routeBusy=false;readLiveRoute();}
 };
-readLiveRoute();setInterval(readLiveRoute,750);
+readLiveRoute();setInterval(readLiveRoute,1000);
 const fxNames={chaos:'Chaos',green:'Classic CRT',amber:'Amber',neon:'Neon'};
 const fxFields={primary:['Primary colour','color'],secondary:['Secondary colour','color'],
  gradient:['Gradient eyes','checkbox'],color_speed:['Colour speed','range',0,5],
@@ -179,6 +181,7 @@ for(const [key,[label,type,min,max]] of Object.entries(fxFields)){
 }
 function fxRender(data){
  fxData=data;fxTheme.value=data.active;fxTheme.disabled=false;const p=data.profiles[data.active];
+ document.documentElement.style.setProperty('--primary',p.primary);document.documentElement.style.setProperty('--secondary',p.secondary);
  for(const [key,input] of Object.entries(fxInputs)){
   if(input.dataset.profile===data.active&&input===document.activeElement&&input.matches(':active')&&input.type==='range')continue;
   input.dataset.profile=data.active;
@@ -233,7 +236,7 @@ def host_keyboard_route(target=None):
         state=json.loads(response.read(16384))
     if state.get('target') not in ('auto','black','white','smk37','off') or 'keyboard' not in state:
         raise ValueError('Host routing API unavailable')
-    return {key:state.get(key) for key in ('target','route','keyboard','mixer_layer')}
+    return {key:state.get(key) for key in ('target','route','keyboard','mixer_layer','black','white','smk37','bpm','running')}
 
 
 class Handler(BaseHTTPRequestHandler):

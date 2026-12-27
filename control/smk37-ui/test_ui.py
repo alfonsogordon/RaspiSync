@@ -92,6 +92,19 @@ class TestRouterUI(unittest.TestCase):
                 self.assertEqual(c.select_route(True,True),'black')
                 self.assertEqual(basic.host_keyboard_route('smk37')['target'],'smk37')
                 self.assertEqual(c.select_route(True,True,True),'smk37')
+                # The AP's new connected-only selector must get the actual flags.
+                import types
+                with patch.dict(sys.modules,{'themes_fx':types.SimpleNamespace()}):
+                    themed=load(HERE/'web-themed.py','themed_web')
+                c.add_output('black',Port())
+                c.add_output('smk37',Port())
+                state=themed.host_keyboard_route()
+                self.assertTrue(state['black'])
+                self.assertTrue(state['smk37'])
+                self.assertFalse(state['white'])
+                self.assertEqual(state['bpm'],c.snapshot()['bpm'])
+                self.assertFalse(state['running'])
+                self.assertEqual(themed.host_keyboard_route('off')['target'],'off')
         finally:
             c.close()
 
@@ -164,6 +177,11 @@ class TestDisplay(unittest.TestCase):
                         bg=namespace['menu_background'](a,b)
                         self.assertNotEqual(bg.getpixel((120,93)),bg.getpixel((120,92)))
                         self.assertIs(bg,namespace['menu_background'](a,b))
+                        for cache in ('render_crt','crt_dashboard','crt_ring','render_idle','idle_background','face_art','eye_sprite'):
+                            namespace[cache].cache_clear()
+                        self.assertEqual(namespace['render_crt'](128,'black',True,2,15,False,False,'SMK37','CUTOFF','black').size,(240,240))
+                        self.assertEqual(namespace['render_idle'](128,'black',('normal',0,35,0),'SMK37','FX','black').size,(240,240))
+
                         for frame in range(len(visible)*4):
                             im=namespace['main_menu_image'](options.index('black'),'black','black','',
                                 'SMK37',encoder.visible_indices(connected),frame)
