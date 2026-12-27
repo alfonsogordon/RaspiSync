@@ -329,6 +329,7 @@ class Bridge:
         self.filter_active = False
         self.pickup_targets = None
         self.feedback_cache = {}
+        self.fader_moved_at = [float("-inf")] * 6
         self.last_snapshot_query = 0.0
         self.keyboard_held = {}  # (M32 input MIDI channel, note) -> actual Skiff MIDI channel
         self.keyboard_sustain = set()  # Skiff channels currently sustaining from M32
@@ -501,11 +502,17 @@ class Bridge:
 
     def apply_live_levels(self, tracks):
         self.snapshot_ready = True
+        now = time.monotonic()
         for i, track in enumerate(tracks):
             target = track[2]
             # Software master/mute/solo alter reported output levels; do not
             # interpret those scaled levels as independent physical targets.
             if self.master != 127 or self.master_muted or self.muted[i] or any(self.solo) or track[3]:
+                continue
+            # A TRACK response may predate a local fader move. Never roll back
+            # the native mixer's feedback or re-arm pickup from that response.
+            if self.native_shift and (now - self.fader_moved_at[i] < .25 or
+                                      self.last_snapshot_query < self.fader_moved_at[i]):
                 continue
             if target != self.levels[i]:
                 self.levels[i] = target
@@ -875,6 +882,7 @@ class Bridge:
                     return
                 self.pickup_done[i] = True
                 log('Fader', i + 1, 'pickup completed at', val)
+            self.fader_moved_at[i] = time.monotonic()
             self.levels[i] = val
             self.live_pickup_feedback(i, val)
             self.touched[i] = True
@@ -1639,7 +1647,7 @@ def connect_and_run(control):
                             bridge.reset_mixer_pickup()
                             bridge.init_leds()
                             for i, level in enumerate(bridge.levels):
-                                if level is not None:
+                                if level is not None and (not bridge.native_shift or bridge.snapshot_ready):
                                     bridge.live_pickup_feedback(i, level)
                 if HID_ENABLED and 'kb' in ports and keyboard_kind(ports['kb'][0]) == 'm32' and hid is None:
                     path = find_hid()

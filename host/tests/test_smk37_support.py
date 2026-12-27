@@ -132,6 +132,41 @@ class TestSMK37(unittest.TestCase):
             self.assertEqual(host.mixer_matches([performance, config], performance), [performance])
             self.assertEqual(host.mixer_matches([stock, performance]), [stock])
 
+    def test_actual_custom_mixer_port_and_config_exclusion(self):
+        perf = 'SMC-Mixer:SMC-Mixer 20:0'
+        config = 'SMC-Mixer:SMC-Mixer Config 20:1'
+        with patch.object(host, 'CUSTOM_MIXER_ENABLED', True):
+            self.assertEqual(host.mixer_matches([config, perf]), [perf])
+            self.assertEqual(host.mixer_matches([config, perf], perf), [perf])
+        with patch.object(host, 'CUSTOM_MIXER_ENABLED', False):
+            self.assertEqual(host.mixer_matches([config, perf]), [])
+
+    def test_native_fader_feedback_ignores_old_snapshot(self):
+        b = self.bridge
+        b.native_shift = True
+        b.snapshot_ready = True
+        b.levels = [80]*6
+        b.pickup_done = [True]*6
+        tracks = [(0,0,80,0,0)]*6
+        with patch.object(host, 'PICKUP_FEEDBACK', True), patch.object(b, 'save_levels'):
+            b.last_snapshot_query = 10
+            with patch.object(host.time, 'monotonic', return_value=10.1):
+                b.mixer(cc(40,90))
+                b.mixer(cc(40,90))
+            with patch.object(host.time, 'monotonic', return_value=10.5):
+                b.apply_live_levels(tracks)
+            self.assertEqual(b.levels[0],90)
+            self.assertTrue(b.pickup_done[0])
+            self.assertEqual(len([m for m in self.smc.messages if m.channel==0]),1)
+            # A new authoritative external change must still re-arm pickup.
+            b.last_snapshot_query=11
+            with patch.object(host.time, 'monotonic', return_value=11.1):
+                b.apply_live_levels(tracks)
+                b.apply_live_levels(tracks)
+            self.assertEqual(b.levels[0],80)
+            self.assertFalse(b.pickup_done[0])
+            self.assertEqual(len([m for m in self.smc.messages if m.channel==0]),2)
+
     def test_native_shift_led_no_midi_feedback(self):
         self.bridge.led_profile = {'shift': 86, 'mute1': 48}
         self.bridge.native_shift = True

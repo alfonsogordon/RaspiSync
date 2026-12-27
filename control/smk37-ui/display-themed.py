@@ -375,7 +375,7 @@ class EncoderPress:
 
 
 class EncoderControl:
-    OPTIONS = ('black', 'white', 'smk37', 'auto', 'off', 'themes', 'back')
+    OPTIONS = ('black', 'white', 'smk37', 'off', 'themes', 'back')
     @classmethod
     def visible_indices(cls, state):
         return tuple(i for i, key in enumerate(cls.OPTIONS)
@@ -383,7 +383,7 @@ class EncoderControl:
 
     @classmethod
     def normalize_selection(cls, selected, state):
-        return selected if selected in cls.visible_indices(state) else cls.OPTIONS.index('auto')
+        return selected if selected in cls.visible_indices(state) else cls.OPTIONS.index('off')
 
     def __init__(self):
         self.events = queue.Queue()
@@ -464,7 +464,10 @@ class EncoderControl:
                         error = ''
                         try:
                             state = self.request('/api/state')
-                            selected = self.normalize_selection(self.OPTIONS.index(state['target']), state)
+                            key = state.get('target')
+                            if key == 'auto':
+                                key = state.get('route') or 'off'
+                            selected = self.normalize_selection(self.OPTIONS.index(key) if key in self.OPTIONS else self.OPTIONS.index('off'), state)
                         except Exception:
                             state = {}; selected = self.OPTIONS.index('themes')
                         last_refresh = time.monotonic()
@@ -478,9 +481,16 @@ class EncoderControl:
                         opened = False
                         error = ''
                     else:
-                        state = self.request('/api/control', {'target':self.OPTIONS[self.normalize_selection(selected,state)]})
-                        opened = False
-                        error = ''
+                        # Confirm a hot-unplug did not invalidate the highlighted item.
+                        key = self.OPTIONS[selected]
+                        state = self.request('/api/state')
+                        if selected not in self.visible_indices(state):
+                            selected = self.OPTIONS.index('off')
+                            error = 'Device unplugged'
+                        else:
+                            state = self.request('/api/control', {'target':key})
+                            opened = False
+                            error = ''
                 elif isinstance(event, int):
                     # Combine adjacent queued detents without reordering clicks.
                     delta = event
@@ -528,51 +538,120 @@ class EncoderControl:
         if self.thread is not None:
             self.thread.join(timeout=1.5)
 
-MENU_FONT = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 17)
-MENU_SMALL = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', 12)
-@lru_cache(maxsize=24)
-def theme_menu_image(menu,error,primary):
-    index,edit,rows=menu
-    im=Image.new('RGB',(240,240)); d=ImageDraw.Draw(im)
-    d.text((120,32),'THEMES / FX',font=MENU_FONT,anchor='mm',fill=primary)
-    for i in range(max(0,index-1),min(len(rows),index+2)):
-        y=115+(i-index)*42
-        label,value=rows[i]
-        if i==index: d.rounded_rectangle((24,y-19,216,y+19),radius=8,outline=primary,fill=(20,28,32))
-        d.text((120,y-7),label,font=MENU_SMALL,anchor='mm',fill=(225,230,235))
-        d.text((120,y+7),value,font=MENU_FONT,anchor='mm',fill=primary if i==index else (140,150,155))
-    d.text((120,190),error or ('Turn: adjust / press: done' if edit else 'Turn: select / press: edit'),font=MENU_SMALL,anchor='mm',fill=primary)
-    d.text((120,207),'Hold: back',font=MENU_SMALL,anchor='mm',fill=primary)
-    return ImageChops.multiply(im,SCAN_MASK)
+MENU_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSans-Bold.ttf', 20)
+MENU_SMALL = ImageFont.truetype(FONT_PATH+'DejaVuSans.ttf', 11)
+MENU_RING_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSans-Bold.ttf', 10)
+MENU_LABELS = ('Black / Skiff', 'White / Shrub', 'SMK37 / Shrub', 'Off', 'Themes / FX', 'Back')
+MENU_SHORT = ('SKIFF', 'FM SHRUB', 'SMK37', 'OFF', 'THEMES', 'BACK')
 
-def encoder_menu(view):
-    opened, selected, state, error, wake = view
-    if state.get('_fx_menu') is not None:
-        return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'])
-    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'),EncoderControl.visible_indices(state))
+class MenuMotion:
+    """Four quantized easing steps; retarget during rapid encoder motion."""
+    def __init__(self):
+        self.key = None
+        self.start = self.end = self.at = 0.0
 
-@lru_cache(maxsize=24)
-def main_menu_image(selected,target,route,error,keyboard=None,visible=None):
+    def position(self, now):
+        t = min(1., max(0., (now-self.at)/.20))
+        ease = 1-(1-t)**2
+        return self.start+(self.end-self.start)*ease
+
+    def frame(self, key, index, count, now):
+        if key != self.key:
+            self.key = key
+            self.start = self.end = float(index)
+            self.at = now
+        elif int(self.end) % count != index:
+            current = self.position(now)
+            delta = (index-current+count/2)%count-count/2
+            self.start, self.end, self.at = current, current+delta, now
+            # End is exactly an integer, even after rapid detents.
+            self.end = float(round(self.end))
+        return round(self.position(now)*4) % (count*4)
+
+    def reset(self):
+        self.key = None
+
+@lru_cache(maxsize=4)
+def menu_background(primary):
     im = ImageChops.add(BG,crt_ring(-1))
     d = ImageDraw.Draw(im)
-    d.text((120,32),(keyboard or 'KEYBOARD')+' TO',font=MENU_SMALL,anchor='mm',fill=CYAN)
-    labels=('Black / Skiff','White / Shrub','SMK37 / Shrub','Auto','Off','Themes / FX','Back')
-    visible=visible if visible is not None else EncoderControl.visible_indices({})
-    for row,i in enumerate(visible):
-        key,label=EncoderControl.OPTIONS[i],labels[i]
-        y=120+(row-(len(visible)-1)/2)*22
-        chosen=i==selected
-        active=target==key
-        if chosen:
-            d.rounded_rectangle((32,y-10,208,y+10),radius=7,fill=(27,62,83),outline=CYAN,width=1)
-        colour=(245,249,250) if chosen else (174,191,195)
-        d.text((120,y),label,font=MENU_FONT,anchor='mm',fill=colour)
-        if active:
-            d.ellipse((34,y-3,40,y+3),fill=MINT)
-    status=error or route_label(route,target)
-    d.text((120,199),status,font=MENU_SMALL,anchor='mm',fill=(255,150,140) if error else (133,189,195))
-    d.text((120,214),'Hold: exit',font=MENU_SMALL,anchor='mm',fill=CYAN)
+    c = ImageColor.getrgb(primary)
+    dim = tuple(v//4 for v in c)
+    d.arc((7,7,233,233), 210,330, fill=c, width=2)
+    for i in range(60):
+        theta = i*math.tau/60
+        r = 109 if i%5==0 else 113
+        d.line((120+r*math.sin(theta),120-r*math.cos(theta),
+                120+116*math.sin(theta),120-116*math.cos(theta)),fill=dim,width=1)
+    return im
+
+def fit_text(d, text, xy, font, colour, width):
+    text = str(text)
+    while len(text)>2 and d.textlength(text,font=font)>width:
+        text = text[:-2]+'…'
+    d.text(xy,text,font=font,anchor='mm',fill=colour)
+
+def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=False,active=None):
+    im=menu_background(primary).copy()
+    d=ImageDraw.Draw(im)
+    count=len(rows); position=frame/4
+    dim=tuple(max(25,v//3) for v in ImageColor.getrgb(primary))
+    # Three adjacent labels slide on the upper arc. Center remains readable.
+    for n,(short,label,value) in enumerate(rows):
+        offset=(n-position+count/2)%count-count/2
+        if abs(offset)>1.15: continue
+        angle=offset*.98
+        x=120+91*math.sin(angle); y=120-91*math.cos(angle)
+        fit_text(d,short,(x,y),MENU_RING_FONT,primary if abs(offset)<.3 else dim,65)
+    d.polygon([(115,47),(125,47),(120,53)],fill=primary)
+    fit_text(d,header,(120,71),MENU_SMALL,primary,168)
+    d.rounded_rectangle((25,88,215,145),radius=11,outline=primary,fill=(13,24,33),width=1)
+    _,label,value=rows[index]
+    fit_text(d,label,(120,110 if value else 117),MENU_FONT,(239,248,252),179)
+    if value:
+        fit_text(d,value,(120,132),MENU_SMALL,primary,175)
+    if active == index:
+        d.ellipse((116,151,124,159),fill=primary)
+    fit_text(d,error or detail,(120,175),MENU_SMALL,(255,145,125) if error else primary,184)
+    fit_text(d,hint,(120,196),MENU_SMALL,(174,190,199),158)
+    d.text((120,212),'HOLD: BACK',font=MENU_RING_FONT,anchor='mm',fill=dim)
     return ImageChops.multiply(tint(im),SCAN_MASK)
+
+@lru_cache(maxsize=32)
+def theme_menu_image(menu,error,primary,frame=None):
+    index,edit,rows=menu
+    items=tuple((label.upper(),label,value) for label,value in rows)
+    return draw_carousel(items,index,index*4 if frame is None else frame,'THEMES / FX',
+                         'Adjust value' if edit else 'Select setting',
+                         'PRESS: DONE' if edit else 'PRESS: EDIT',primary,error,edit)
+
+def menu_frame(view,motion,now):
+    _,selected,state,error,_=view
+    theme=state.get('_fx_menu')
+    if theme is not None:
+        index,edit,rows=theme
+        return motion.frame(('themes',tuple(label for label,_ in rows)),index,len(rows),now)
+    visible=EncoderControl.visible_indices(state)
+    return motion.frame(('main',visible),visible.index(EncoderControl.normalize_selection(selected,state)),len(visible),now)
+
+def encoder_menu(view,frame=None):
+    opened, selected, state, error, wake = view
+    if state.get('_fx_menu') is not None:
+        return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'],frame)
+    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'),EncoderControl.visible_indices(state),frame)
+
+@lru_cache(maxsize=32)
+def main_menu_image(selected,target,route,error,keyboard=None,visible=None,frame=None):
+    visible=visible or EncoderControl.visible_indices({})
+    if selected not in visible: selected=EncoderControl.OPTIONS.index('off')
+    index=visible.index(selected)
+    rows=tuple((MENU_SHORT[i],MENU_LABELS[i],'') for i in visible)
+    key=EncoderControl.OPTIONS[selected]
+    active_key=route if target=='auto' else target
+    active=next((n for n,i in enumerate(visible) if EncoderControl.OPTIONS[i]==active_key),None)
+    hint='PRESS: OPEN' if key=='themes' else 'PRESS: EXIT' if key=='back' else 'PRESS: SELECT'
+    return draw_carousel(rows,index,index*4 if frame is None else frame,(keyboard or 'KEYBOARD')+' ROUTING',
+                         route_label(route,target),hint,PROFILE['primary'],error,active=active)
 
 # Warm only the static ring frames; no per-frame blur or firmware theme fades.
 crt_ring(-1)
@@ -634,6 +713,7 @@ try:
     fps_count = 0
     fps_playing = False
     encoder = EncoderControl()
+    motion = MenuMotion()
     while True:
         now = time.monotonic()
         if now < next_frame:
@@ -689,6 +769,7 @@ try:
                 previous=None
                 theme_menu_image.cache_clear()
                 main_menu_image.cache_clear()
+                menu_background.cache_clear()
                 idle_face.reset()
                 play_until=play_next=0
         menu_view = encoder.view
@@ -696,13 +777,15 @@ try:
             last_activity = now
             idle_face.reset()
             menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3], menu_view[2].get('_fx_menu'))
-            if (menu_state, scan_phase(now)) != previous:
-                show(encoder_menu(menu_view))
-                previous = (menu_state, scan_phase(now))
+            frame = menu_frame(menu_view,motion,now)
+            if (menu_state, frame, scan_phase(now)) != previous:
+                show(encoder_menu(menu_view,frame))
+                previous = (menu_state, frame, scan_phase(now))
             # UDP clock/state is still drained above while the menu is open.
             fps_start=now
             fps_count=0
             continue
+        motion.reset()
         offline = now-last_state > 4
         if offline:
             bpm = None

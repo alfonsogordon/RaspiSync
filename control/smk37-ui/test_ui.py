@@ -130,10 +130,24 @@ class TestDisplay(unittest.TestCase):
                 self.assertIn('black',visible)
                 self.assertIn('smk37',visible)
                 self.assertNotIn('white',visible)
-                self.assertIn('auto',visible)
+                if name=='themed':
+                    self.assertNotIn('auto',visible)
+                else:
+                    self.assertIn('auto',visible)
                 self.assertIn('off',visible)
-                self.assertEqual(options[encoder.normalize_selection(options.index('white'),connected)],'auto')
+                self.assertEqual(options[encoder.normalize_selection(options.index('white'),connected)],'off' if name=='themed' else 'auto')
                 self.assertIn(options.index('white'),encoder.visible_indices(dict(connected,white=True)))
                 menu=namespace['encoder_menu']((True,options.index('off'),{'target':'off','keyboard':'SMK37','route':None},'',0))
                 self.assertEqual(menu.size,(240,240))
+                if name=='themed':
+                    motion=namespace['MenuMotion']()
+                    self.assertEqual(motion.frame('test',0,5,0),0)
+                    self.assertEqual(motion.frame('test',4,5,1),0)
+                    mid=motion.frame('test',4,5,1.05)
+                    self.assertNotIn(mid,(0,16))
+                    self.assertEqual(motion.frame('test',4,5,1.25),16)
+                    self.assertEqual(motion.frame('changed',1,3,2),4)
+                    self.assertEqual(namespace['main_menu_image'](options.index('black'),'black','black','', 'SMK37',encoder.visible_indices(connected),1).size,(240,240))
+                    self.assertEqual(namespace['theme_menu_image']((0,False,(('Theme','Chaos'),('Eyes','On'),('Back',''))),'','#28e6ff',1).size,(240,240))
+
 if __name__=='__main__': unittest.main()
