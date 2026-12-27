@@ -1,0 +1,351 @@
+diff --git a/firmware/app/Makefile b/firmware/app/Makefile
+index 5d03cfa..ee40bd1 100644
+--- a/firmware/app/Makefile
++++ b/firmware/app/Makefile
+@@ -385,6 +385,10 @@ FW_OBJS := $(FW_SRC:%.c=$(OUT)/obj/fw/%.o)
+ TUSB_OBJS := $(TUSB_SRC:%.c=$(OUT)/obj/tusb/%.o)
+ OBJS := $(SDK_OBJS) $(DERIVED_OBJS) $(FW_OBJS) $(TUSB_OBJS)
+ 
++# Opt in only for a dedicated RaspiSync image; ordinary builds are unchanged.
++RASPISYNC_COMPAT ?= 0
++DEFINES += -DRASPISYNC_COMPAT=$(RASPISYNC_COMPAT)
++
+ GEN_FLAGS := $(CFLAGS) -w $(DEFINES) $(FW_INCLUDES) $(SDK_INCLUDES) -D__LD__ -E -P
+ 
+ VERBOSE ?= 0
+diff --git a/firmware/app/controller.c b/firmware/app/controller.c
+index 91a037a..a9c8de6 100644
+--- a/firmware/app/controller.c
++++ b/firmware/app/controller.c
+@@ -513,6 +513,9 @@ const struct variant *variant_start(void)
+     inject_init(&inj, &queue);
+     os_sem_create(&ctl_sem, 0);
+     scan_init(&scan, &scan_default_params, sink, &queue); /* before ctl_init(): it sets the light */
++#if RASPISYNC_COMPAT
++    scan.shift_breathing = true;
++#endif
+     ctl_init(&ctl, &config, &queue, &midi_out, &ctl_ops); /* draws every LED */
+     if (stored)
+         ctl_set_stored(&ctl, &meta);
+diff --git a/firmware/core/core.c b/firmware/core/core.c
+index 3e2661d..ed611fd 100644
+--- a/firmware/core/core.c
++++ b/firmware/core/core.c
+@@ -476,6 +476,9 @@ SMC_HOT static void set_shift(struct core *c, unsigned on)
+     if (c->shift == on)
+         return;
+     c->shift = (uint8_t)on;
++#if RASPISYNC_COMPAT
++    emit(c, 0xB0, 58, on ? 127 : 0, 3);
++#endif
+     c->leds_dirty = 1;
+     LOG_INFO(engine, "shift %u", on);
+ }
+@@ -618,6 +621,9 @@ SMC_HOT static void on_fader(struct core *c, unsigned n, unsigned pos)
+     unsigned prev = f->have_pos ? f->pos : pos;
+     f->pos = (uint16_t)pos;
+     f->have_pos = 1;
++#if RASPISYNC_COMPAT
++    c->leds_dirty = 1;
++#endif
+     note_shift_use(c);
+     if (fresh)
+         LOG_DEBUG(engine, "fader %u gesture, layer %u", n + 1, f->g.layer);
+@@ -853,7 +859,7 @@ SMC_HOT static void on_button(struct core *c, unsigned b, bool press)
+         c->bt_down_us = c->now_us;
+         return;
+     }
+-    if (c->shift && is_nav(b)) {
++    if (!RASPISYNC_COMPAT && c->shift && is_nav(b)) {
+         s->held = CORE_HELD_NAV;
+         navigate(c, b);
+         return;
+@@ -947,6 +953,29 @@ SMC_HOT static void on_midi_in(struct core *c, unsigned tr, const uint8_t *m)
+         LOG_DEBUG(engine, "midi in from BLE ignored: bluetooth off");
+         return;
+     }
++#if RASPISYNC_COMPAT
++    /* The host uses stock note-index feedback, independently of CC assignments. */
++    if (tr == CORE_FROM_USB && ch == 0 &&
++        ((m[0] & 0xF0u) == 0x80 || (m[0] & 0xF0u) == 0x90) &&
++        d1 >= 48 && d1 <= 90) {
++        unsigned led = d1 - 48;
++        if (led != CORE_BTN_BANK_RIGHT) {
++            uint64_t mask = UINT64_C(1) << led;
++            if ((m[0] & 0xF0u) == 0x90 && d2)
++                c->raspisync_led_bits |= mask;
++            else
++                c->raspisync_led_bits &= ~mask;
++            c->leds_dirty = 1;
++        }
++        return;
++    }
++    if (tr == CORE_FROM_USB && ch < 8 && (m[0] & 0xF0u) == 0xE0) {
++        c->raspisync_fader_ref[ch] = (uint16_t)(d1 | d2 << 7);
++        c->raspisync_fader_valid |= (uint8_t)(1u << ch);
++        c->leds_dirty = 1;
++        return;
++    }
++#endif
+     switch (m[0] & 0xF0u) {
+     case 0x80:
+         remote_set(c, CORE_MSG_NOTE, ch, d1, 0);
+@@ -982,8 +1011,20 @@ SMC_HOT static uint8_t led_state(const struct core *c, unsigned led)
+ {
+     if ((int)led == c->flash_led)
+         return CORE_LED_FAST;
++#if RASPISYNC_COMPAT
++    if (led >= CORE_BUTTONS) {
++        unsigned n = led - CORE_BUTTONS;
++        if (!(c->raspisync_fader_valid & (1u << n)) || !c->fader[n].have_pos)
++            return CORE_LED_OFF;
++        int diff = (int)c->fader[n].pos - (int)c->raspisync_fader_ref[n];
++        return diff > 128 || diff < -128 ? CORE_LED_SLOW : CORE_LED_OFF;
++    }
++    if (led < CORE_BTN_BT)
++        return (c->raspisync_led_bits >> led) & 1u ? CORE_LED_ON : CORE_LED_OFF;
++#else
+     if (led >= CORE_BUTTONS)
+         return c->fader[led - CORE_BUTTONS].indication;
++#endif
+     if (led == CORE_BTN_SHIFT)
+         return c->shift ? CORE_LED_ON : CORE_LED_OFF;
+     if (led == CORE_BTN_BT)
+diff --git a/firmware/core/core.h b/firmware/core/core.h
+index 8080000..e9f145b 100644
+--- a/firmware/core/core.h
++++ b/firmware/core/core.h
+@@ -24,6 +24,9 @@ extern "C" {
+ #define CORE_STRIPS 8
+ #define CORE_PRESETS 4
+ #define CORE_PAGES 4
++#ifndef RASPISYNC_COMPAT
++#define RASPISYNC_COMPAT 0
++#endif
+ #define CORE_BUTTONS 45
+ #define CORE_STRIP_BUTTONS 32 /* 4 per strip: M, S, R, SELECT */
+ #define CORE_ROW_BUTTONS 11   /* the bottom row, 32-42 */
+@@ -174,6 +177,11 @@ struct core {
+     uint8_t shift_press_off; /* hybrid: this press turned a latched Shift off */
+     uint8_t shift_press_mode; /* the preset's Shift mode when the button went down */
+     uint32_t shift_down_us;
++#if RASPISYNC_COMPAT
++    uint64_t raspisync_led_bits;
++    uint16_t raspisync_fader_ref[8];
++    uint8_t raspisync_fader_valid;
++#endif
+ 
+     /* Bluetooth (SPEC §5.5): none after core_init(), until the platform says it has it
+      * (core_set_bluetooth()); the BT button's long press turns it on and off. Its LED: off; blinking while no central is connected; lit while one is (CORE_EV_LINK).
+diff --git a/firmware/input/scan.c b/firmware/input/scan.c
+index f1dd4db..7ad147c 100644
+--- a/firmware/input/scan.c
++++ b/firmware/input/scan.c
+@@ -124,8 +124,8 @@ void scan_led_light(struct scan *s, unsigned level, unsigned unlit)
+ SMC_RAM_CODE static void light_plan(struct scan *s, unsigned col)
+ {
+     unsigned window = light_window(s);
+-    unsigned k[2], rem[2];
+-    for (unsigned ch = 0; ch < 2; ch++) {
++    unsigned k[3], rem[3];
++    for (unsigned ch = 0; ch < 3; ch++) {
+         unsigned q = s->light_q[ch];
+         if (q == s->used_q[ch][col] && q != SCAN_LIGHT_FULL) {
+             int32_t debt = s->light_debt[ch][col] + s->shown_q[ch][col] - (int32_t)q;
+@@ -153,29 +153,34 @@ SMC_RAM_CODE static void light_plan(struct scan *s, unsigned col)
+             rem[ch] = 0;
+         }
+     }
+-    unsigned np[2];
++    unsigned np[3], base;
+     for (;;) {
+-        np[0] = (rem[0] + SCAN_LIGHT_PULSE_MAX - 1u) / SCAN_LIGHT_PULSE_MAX;
+-        np[1] = (rem[1] + SCAN_LIGHT_PULSE_MAX - 1u) / SCAN_LIGHT_PULSE_MAX;
+-        unsigned base = k[0] > k[1] ? k[0] : k[1];
+-        if (base + np[0] + np[1] <= window + 1u)
++        base = 0;
++        unsigned pulses = 0;
++        for (unsigned ch = 0; ch < 3; ch++) {
++            np[ch] = (rem[ch] + SCAN_LIGHT_PULSE_MAX - 1u) / SCAN_LIGHT_PULSE_MAX;
++            pulses += np[ch];
++            if (k[ch] > base)
++                base = k[ch];
++        }
++        if (base + pulses <= window + 1u)
+             break;
+-        unsigned ch;
+-        if (k[0] > window || k[1] > window) {
+-            k[0] = k[0] > window ? window : k[0]; /* a channel at full gives up its last word, */
+-            k[1] = k[1] > window ? window : k[1]; /* which shows nothing (in the blank) */
++        if (base > window) {
++            for (unsigned ch = 0; ch < 3; ch++)
++                if (k[ch] > window)
++                    k[ch] = window;
+             continue;
+         }
+-        ch = rem[1] ? 1u : 0u; /* the glow's remainder first, the lit LEDs' then */
+-        k[ch]++; /* shown beyond what it owes: paid back next time */
++        unsigned ch = rem[1] ? 1u : rem[2] ? 2u : 0u;
++        k[ch]++;
+         rem[ch] = 0;
+     }
+-    unsigned base = k[0] > k[1] ? k[0] : k[1];
+-    for (unsigned ch = 0; ch < 2; ch++) {
++    for (unsigned ch = 0; ch < 3; ch++) {
+         s->plan_k[ch] = (uint8_t)k[ch];
+         s->plan_np[ch] = (uint8_t)np[ch];
+-        s->plan_first[ch] = (uint8_t)(base + (ch ? np[0] : 0u));
++        s->plan_first[ch] = (uint8_t)base;
+         s->plan_plast[ch] = (uint8_t)(np[ch] ? rem[ch] - (np[ch] - 1u) * SCAN_LIGHT_PULSE_MAX : 0u);
++        base += np[ch];
+     }
+ }
+ 
+@@ -380,7 +385,7 @@ SMC_RAM_CODE static uint32_t scan_leds_step(struct scan *s, uint32_t t_us, unsig
+ {
+     if (s->light_timed && s->cur_col >= 0 && s->cur_bits) {
+         int32_t dq = s->cur_pulse ? (int32_t)s->cur_pulse : (int32_t)((t_us - s->light_t) * 4u);
+-        for (unsigned ch = 0; ch < 2; ch++)
++        for (unsigned ch = 0; ch < 3; ch++)
+             if (s->cur_bits >> ch & 1u)
+                 s->shown_q[ch][s->cur_col] += dq;
+     }
+@@ -410,11 +415,19 @@ SMC_RAM_CODE static uint32_t scan_leds_step(struct scan *s, uint32_t t_us, unsig
+         return scan_word(word_col, 0);
+ 
+     unsigned col = s->led_col, q = (unsigned)s->led_phase - s->p.led_blank;
+-    if (q == 0)
+-        light_plan(s, col);
+     uint16_t lit = s->led_rows[col];
+-    uint16_t chrows[2] = {lit, (uint16_t)(~lit & s->led_glow[col])}, rows = 0;
+-    for (unsigned ch = 0; ch < 2; ch++) {
++    /* Shift is row 1, column 3 (scan_led_pos[44]); a held Shift remains solid. */
++    uint16_t breath = s->shift_breathing && col == 3 && !(lit & (1u << 1)) ? (1u << 1) : 0;
++    if (q == 0) {
++        /* Gamma-shaped 2.88 s envelope, nonzero trough. No extra waits or MIDI. */
++        unsigned phase = (t_us / 45000u) & 63u;
++        unsigned ramp = phase <= 32u ? phase : 64u - phase;
++        unsigned share = 1u + (70u * ramp * ramp + 512u) / 1024u;
++        s->light_q[2] = breath ? (uint16_t)((light_window(s) * SCAN_LIGHT_STEP_Q * share + 35u) / 71u) : 0u;
++        light_plan(s, col);
++    }
++    uint16_t chrows[3] = {lit, (uint16_t)(~lit & s->led_glow[col] & ~breath), breath}, rows = 0;
++    for (unsigned ch = 0; ch < 3; ch++) {
+         if (q < s->plan_k[ch] && chrows[ch]) {
+             rows |= chrows[ch];
+             s->pend_bits |= (uint8_t)(1u << ch);
+diff --git a/firmware/input/scan.h b/firmware/input/scan.h
+index 20ac079..a406ed4 100644
+--- a/firmware/input/scan.h
++++ b/firmware/input/scan.h
+@@ -148,16 +148,17 @@ struct scan {
+     uint16_t led_glow[SCAN_LED_COLS];  /* the buttons' LEDs: those an unlit glow lights */
+     /* The LED light (scan_led_light), channel 0 the lit LEDs, 1 the unlit glow: the light a
+      * column's time owes, in quarter-µs; 0 dark, SCAN_LIGHT_FULL every word. Set by the task. */
+-    uint16_t light_q[2];
++    uint16_t light_q[3];
++    bool shift_breathing; /* optional independent idle light, configured before scan starts */
+     /* The scan interrupt's own. Per channel and column: light_q its last time was planned with,
+      * what that time showed, and what its times showed beyond what they owed (the debt, paid back
+      * at the next ones), in quarter-µs. */
+-    uint16_t used_q[2][SCAN_LED_COLS];
+-    int32_t shown_q[2][SCAN_LED_COLS];
+-    int32_t light_debt[2][SCAN_LED_COLS];
++    uint16_t used_q[3][SCAN_LED_COLS];
++    int32_t shown_q[3][SCAN_LED_COLS];
++    int32_t light_debt[3][SCAN_LED_COLS];
+     /* The plan of the column being shown, per channel: its rows in whole words 0..k-1, then in
+      * np pulse words from word first, SCAN_LIGHT_PULSE_MAX quarter-µs each but the last, plast. */
+-    uint8_t plan_k[2], plan_first[2], plan_np[2], plan_plast[2];
++    uint8_t plan_k[3], plan_first[3], plan_np[3], plan_plast[3];
+     /* The word returned last (latched at the next step) and the one latched at the last step:
+      * bit ch, it carries channel ch's rows; a pulse word's length (0: a whole word); the column
+      * it is shown with (-1: none). */
+diff --git a/firmware/tests/test_core.c b/firmware/tests/test_core.c
+index 7819103..55184ab 100644
+--- a/firmware/tests/test_core.c
++++ b/firmware/tests/test_core.c
+@@ -1532,8 +1532,42 @@ static void test_cleanup_resets_target(void)
+     }
+ }
+ 
++#if RASPISYNC_COMPAT
++static void test_raspisync_compat(void)
++{
++    core_config_factory(&CFG);
++    start();
++    press(CORE_BTN_SHIFT);
++    EXPECT("B0 3A 7F");
++    CHECK_EQ(led[CORE_BTN_SHIFT], CORE_LED_ON);
++    release(CORE_BTN_SHIFT);
++    EXPECT("B0 3A 00");
++    CHECK_EQ(led[CORE_BTN_SHIFT], CORE_LED_OFF);
++    midi_in(0x90, 48, 127);
++    CHECK_EQ(led[0], CORE_LED_ON);
++    midi_in(0x90, 86, 127);
++    CHECK_EQ(led[CORE_BTN_BANK_RIGHT], CORE_LED_OFF);
++    midi_in(0x80, 48, 64);
++    CHECK_EQ(led[0], CORE_LED_OFF);
++    fader(0, 0);
++    midi_in(0xE0, 127, 127);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_SLOW);
++    fader(0, CORE_FADER_MAX);
++    CHECK_EQ(led[CORE_LED_ENC(0)], CORE_LED_OFF);
++    press(CORE_BTN_SHIFT);
++    tap(CORE_BTN_UP);
++    CHECK_EQ(C.page, 0);
++    release(CORE_BTN_SHIFT);
++}
++#endif
++
+ int main(void)
+ {
++#if RASPISYNC_COMPAT
++    RUN(test_raspisync_compat);
++    printf("test_raspisync_compat: %s\n", check_failed ? "FAILED" : "all ok");
++    return check_failed ? 1 : 0;
++#endif
+     RUN(test_init);
+     RUN(test_fader_basics);
+     RUN(test_pickup_across_pages);
+diff --git a/firmware/tests/test_input.c b/firmware/tests/test_input.c
+index 83e5144..5a3514f 100644
+--- a/firmware/tests/test_input.c
++++ b/firmware/tests/test_input.c
+@@ -945,6 +945,28 @@ static void test_defaults_in_time(void)
+     CHECK(p->led_steps <= 255u && SCAN_ENC_INFER_PASSES < 255u); /* uint8_t counters */
+ }
+ 
++static void test_shift_breathing(void)
++{
++    fresh(NULL);
++    s.shift_breathing = true;
++    unsigned full = (s.p.led_steps - s.p.led_blank - 1u) * SCAN_LIGHT_STEP_Q;
++    scan_led(&s, CORE_BTN_BT, true); /* same column, different row */
++    now = 0;
++    unsigned low = shown_q(CORE_BTN_SHIFT, 8, 0);
++    now = 16u * 45000u;
++    unsigned mid = shown_q(CORE_BTN_SHIFT, 8, 0);
++    now = 32u * 45000u;
++    unsigned high = shown_q(CORE_BTN_SHIFT, 8, 0);
++    CHECK(low > 0 && low < mid && mid < high);
++    CHECK(high >= full - 1u);
++    CHECK_EQ(shown_q(CORE_BTN_BT, 4, 0), full);
++    scan_led(&s, CORE_BTN_SHIFT, true);
++    now = 64u * 45000u;
++    CHECK_EQ(shown_q(CORE_BTN_SHIFT, 8, 0), full);
++    scan_led(&s, CORE_BTN_SHIFT, false);
++    CHECK(shown_q(CORE_BTN_SHIFT, 8, 0) < full / 2u);
++}
++
+ int main(void)
+ {
+     smclog_host_set_clock(host_now);
+@@ -967,6 +989,7 @@ int main(void)
+     RUN(test_pass_after_shift);
+     RUN(test_leds);
+     RUN(test_led_light);
++    RUN(test_shift_breathing);
+     RUN(test_defaults_in_time);
+     RUN(test_raw_mode_logs);
+     RUN(test_queue);

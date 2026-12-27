@@ -63,6 +63,7 @@ LED_MUTE_BASE = int(os.getenv('HOSTPI_LED_MUTE_BASE', '110'))
 LED_CHANNEL = int(os.getenv('HOSTPI_LED_CHANNEL', '1')) - 1
 LED_MIN_MS = int(os.getenv('HOSTPI_LED_MIN_MS', '120'))
 LED_PROFILE = os.getenv('HOSTPI_LED_PROFILE', '/opt/hostpi/led_profile.json')
+CUSTOM_MIXER_ENABLED = os.getenv('HOSTPI_CUSTOM_MIXER', '0') == '1'
 SHIFT_LED_CALIBRATION = '/opt/hostpi/shift_led_brightness.json'
 SHIFT_LED_LEVELS = (0, 16, 32, 48, 64, 80, 96, 112, 127)
 # Optional visual activity overlay on the SELECT buttons, not the fader indicators.
@@ -114,6 +115,27 @@ def keyboard_matches(names):
     # Keep an already-open keyboard until unplugged; prefer SMK37 on a fresh scan.
     smk = [name for name in names if keyboard_kind(name) == 'smk37']
     return smk or [name for name in names if keyboard_kind(name) == 'm32']
+
+
+def custom_mixer_port(name):
+    # Better SMC exposes a performance MIDI port and a separate config port.
+    # Explicit opt-in is mandatory because its unpatched firmware is incompatible.
+    n = name.lower().strip()
+    return n == 'smc-mixer' or (
+        n.startswith('smc-mixer:smc-mixer midi 1 ') and n.endswith(':0'))
+
+
+def mixer_matches(names, input_name=None):
+    stock = [name for name in names if 'sinco smc-mixer-master' in name.lower()]
+    matches = stock or ([name for name in names if custom_mixer_port(name)]
+                        if CUSTOM_MIXER_ENABLED else [])
+    if input_name is not None:
+        if custom_mixer_port(input_name):
+            return [name for name in matches if name == input_name]
+        # Keep the stock match behavior even if ALSA gives its input/output
+        # different names.
+        return stock
+    return matches
 
 
 def smk37_return_matches(names, input_name):
@@ -253,6 +275,7 @@ class Bridge:
     def __init__(self, fm, smc_out=None, snapshot=None):
         self.fm = fm
         self.smc_out = smc_out
+        self.native_shift = False
         # Physical faders become authoritative once touched. Prior to touch,
         # we cannot know Skiff's saved on-device volume level.
         self.levels = self.load_levels()
@@ -517,6 +540,8 @@ class Bridge:
         self.led_velocity(key, 127 if enabled else 0, force)
 
     def led_velocity(self, key, velocity, force=False):
+        if self.native_shift and key == 'shift':
+            return
         if not LED_ENABLED or self.smc_out is None:
             return
         note = self.led_profile.get(key)
@@ -618,6 +643,8 @@ class Bridge:
             self.refresh_shift_led()
 
     def refresh_shift_led(self, now=None):
+        if self.native_shift:
+            return
         # Binary fallback until the actual mixer passes brightness calibration.
         # After calibration use a slow cosine envelope, at most 20 updates/sec.
         if not LED_ENABLED or self.smc_out is None:
@@ -1437,6 +1464,7 @@ def connect_and_run(control):
             bridge.button_down.clear()
             bridge.filter_test_previous = None
             bridge.smc_out = None
+            bridge.native_shift = False
         if bridge and key in ('fm', 'fm_in'):
             bridge.save_levels(force=True)
             bridge = None
@@ -1472,6 +1500,10 @@ def connect_and_run(control):
                             matches = keyboard_matches(names)
                         elif key == 'smk_out':
                             matches = smk37_return_matches(names, ports['kb'][0] if 'kb' in ports else '')
+                        elif key == 'smc':
+                            matches = mixer_matches(names)
+                        elif key == 'smc_out':
+                            matches = mixer_matches(names, ports['smc'][0]) if 'smc' in ports else []
                         else:
                             matches = [n for n in names if fragment.lower() in n.lower()]
                         if len(matches) == 1:
@@ -1499,6 +1531,7 @@ def connect_and_run(control):
                     output = ports['smc_out'][1] if 'smc' in ports and 'smc_out' in ports else None
                     if output is not bridge.smc_out:
                         bridge.smc_out = output
+                        bridge.native_shift = bool(output is not None and CUSTOM_MIXER_ENABLED and custom_mixer_port(ports['smc_out'][0]))
                         if output is not None:
                             bridge.feedback_cache.clear()
                             bridge.pickup_last = [None]*6

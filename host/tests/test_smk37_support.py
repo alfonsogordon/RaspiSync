@@ -57,6 +57,26 @@ class TestSMK37(unittest.TestCase):
         self.assertEqual(host.keyboard_matches([m32]), [m32])
         self.assertEqual(host.keyboard_matches(['Felucca MIDI', 'SINCO SMC-Mixer-Master']), [])
 
+    def test_custom_mixer_opt_in_and_performance_only(self):
+        stock = 'SINCO SMC-Mixer-Master:SMC MIDI 1 20:0'
+        performance = 'SMC-Mixer:SMC-Mixer MIDI 1 21:0'
+        config = 'SMC-Mixer:SMC-Mixer MIDI 2 21:1'
+        with patch.object(host, 'CUSTOM_MIXER_ENABLED', False):
+            self.assertEqual(host.mixer_matches([performance, config]), [])
+            self.assertEqual(host.mixer_matches([stock, performance]), [stock])
+        with patch.object(host, 'CUSTOM_MIXER_ENABLED', True):
+            self.assertEqual(host.mixer_matches([config, performance]), [performance])
+            self.assertEqual(host.mixer_matches([performance, config], performance), [performance])
+            self.assertEqual(host.mixer_matches([stock, performance]), [stock])
+
+    def test_native_shift_led_no_midi_feedback(self):
+        self.bridge.led_profile = {'shift': 86, 'mute1': 48}
+        self.bridge.native_shift = True
+        self.bridge.refresh_shift_led(1)
+        self.bridge.led('shift', True, True)
+        self.bridge.led('mute1', True, True)
+        self.assertEqual([m.note for m in self.smc.messages], [48])
+
     def test_selected_track_and_note_release(self):
         self.bridge.keyboard(mido.Message('note_on', channel=0, note=60, velocity=91), 'smk37')
         self.bridge.selected = 4
