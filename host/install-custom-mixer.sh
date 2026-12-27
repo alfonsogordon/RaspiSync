@@ -5,7 +5,8 @@ live=/opt/hostpi/hostpi.py
 backup="$live.pre-custom-mixer"
 drop=/etc/systemd/system/hostpi.service.d/99-custom-mixer.conf
 base_hash=adc9192a94331289f92f33084ef8246004e8e60f
-candidate_hash=4c9ca934211f10fbbd3da73e6692469cde485c5d
+previous_hash=4c9ca934211f10fbbd3da73e6692469cde485c5d
+candidate_hash=3d3efc3eff73e4f64e3956932f6a75a0df5a871e
 stage=$(mktemp)
 conf=$(mktemp)
 trap 'rm -f "$stage" "$conf"' EXIT
@@ -25,7 +26,7 @@ restart() {
 }
 if [[ ${1:-} == rollback ]]; then
     [[ $(sudo git hash-object "$backup") == "$base_hash" &&
-       $(sudo git hash-object "$live") == "$candidate_hash" ]] ||
+       ( $(sudo git hash-object "$live") == "$candidate_hash" || $(sudo git hash-object "$live") == "$previous_hash" ) ]] ||
         { echo "Host or backup differs; no changes made."; exit 1; }
     sudo cmp -s "$drop" "$conf" ||
         { echo "Custom mixer override differs; no changes made."; exit 1; }
@@ -46,6 +47,20 @@ PY
 installed=$(sudo git hash-object "$live")
 if [[ $installed == "$candidate_hash" ]] && sudo cmp -s "$drop" "$conf"; then
     echo "Already installed."; exit
+fi
+if [[ $installed == "$previous_hash" ]]; then
+    sudo cmp -s "$drop" "$conf" && [[ $(sudo git hash-object "$backup") == "$base_hash" ]] ||
+        { echo "Backup or override differs; no changes made."; exit 1; }
+    if replace_live "$stage" && restart; then
+        echo "Custom mixer detection updated."
+    else
+        echo "Update failed; restoring stock host."
+        replace_live "$backup"
+        sudo rm "$drop"
+        restart
+        exit 1
+    fi
+    exit
 fi
 [[ $installed == "$base_hash" ]] ||
     { echo "Installed HostPi differs: $installed. No changes made."; exit 1; }
