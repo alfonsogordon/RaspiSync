@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Read-only LOCAL discovery on SMK37. No firmware or preset writes.
+"""LOCAL discovery and explicitly requested single-setting test on SMK37.
+No firmware or preset writes.
 
 Wire IDs are interoperability metadata observed in Shrub's public editor:
 params.js identifies LOCAL (492), shrub-link.js defines HELLO, GET_PATCH,
@@ -53,11 +54,19 @@ def local_values(raw):
     return result
 
 
+def local_write_args(on):
+    # Hardware capture confirmed this setting is a four-byte LE value,
+    # 0 for OFF and 100 for ON; 492 uses the extended record header.
+    # One record only; SET_PARAMS flags zero (no reset, no hold).
+    return (0, 5, 127, 5, 109, 100 if on else 0, 0, 0, 0)
+
+
 class Probe:
-    def __init__(self, midi, inp, out):
+    def __init__(self, midi, inp, out, allow_local_write=False):
         self.midi, self.inp, self.out = midi, inp, out
         self.seq = 80
         self.changed = []
+        self.allow_local_write = allow_local_write
 
     def receive(self, message):
         if message.type != "sysex":
@@ -81,7 +90,9 @@ class Probe:
 
     def request(self, opcode, args=()):
         if opcode not in (0x20, 0x22, 0x27):
-            raise ValueError("read-only diagnostic: opcode refused")
+            if not (opcode == 0x23 and self.allow_local_write and
+                    tuple(args) in (local_write_args(False), local_write_args(True))):
+                raise ValueError("diagnostic: opcode or payload refused")
         self.seq = (self.seq + 1) & 127
         self.out.send(self.midi.Message("sysex", data=PREFIX + (opcode, self.seq) + tuple(args)))
         until = time.monotonic() + 2.5
@@ -117,6 +128,23 @@ class Probe:
                 return local_values(raw)
         raise RuntimeError("patch changed during every read")
 
+    def write_sample(self, on):
+        self.changed.clear()
+        state = "ON" if on else "OFF"
+        result = {"requested": state}
+        try:
+            reply = self.request(0x23, local_write_args(on))
+            result["ack"] = True
+            result["generation"] = u14(reply)
+        except (ValueError, RuntimeError, TimeoutError) as exc:
+            result["ack"] = False
+            result["error"] = str(exc)
+        self.drain()
+        result["changed"] = self.changed[:]
+        answer = input(f"LOCAL should now be {state}. Is the setting actually {state} on the screen? [y/n]: ")
+        result["screen_confirmed"] = answer.strip().lower() in ("y", "yes")
+        return result
+
     def sample(self, state):
         self.changed.clear()
         input(f"Set GLOBAL > KEYS > LOCAL = {state} on SMK37, then press Enter: ")
@@ -132,6 +160,7 @@ class Probe:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--log", type=Path, required=True)
+    parser.add_argument("--write-test", action="store_true", help="test only verified LOCAL values")
     args = parser.parse_args()
     report = {"parameter": LOCAL, "samples": []}
     try:
@@ -145,7 +174,7 @@ def main():
             raise RuntimeError(f"Expected exactly one SMK37 input and output; found {ins!r}, {outs!r}")
         report["ports"] = {"in": ins[0], "out": outs[0]}
         with mido.open_input(ins[0]) as inp, mido.open_output(outs[0]) as out:
-            probe = Probe(mido, inp, out)
+            probe = Probe(mido, inp, out, allow_local_write=args.write_test)
             hello = probe.request(0x20)
             report["protocol"] = u14(hello)
             report["hello"] = bytes(hello).hex()
@@ -156,9 +185,25 @@ def main():
                     watch = True
                 except (ValueError, RuntimeError, TimeoutError) as exc:
                     report["watch_error"] = str(exc)
-                report["samples"].append(probe.sample("ON"))
-                report["samples"].append(probe.sample("OFF"))
-                report["samples"].append(probe.sample("ON"))
+                if args.write_test:
+                    if report["protocol"] != 8 or b"V2.74" not in bytes(hello):
+                        raise RuntimeError("Different firmware/protocol from the captured V2.74; no writes")
+                    input("Open GLOBAL > KEYS > LOCAL, set it ON manually, and press Enter for the test: ")
+                    try:
+                        result = probe.write_sample(False)
+                        report["samples"].append(result)
+                    finally:
+                        # Even if OFF times out or the prompt is interrupted,
+                        # attempt ON restore. Operator checks it after the test.
+                        try:
+                            result = probe.write_sample(True)
+                            report["samples"].append(result)
+                        except (Exception, KeyboardInterrupt) as exc:
+                            report["restore_error"] = str(exc) or type(exc).__name__
+                else:
+                    report["samples"].append(probe.sample("ON"))
+                    report["samples"].append(probe.sample("OFF"))
+                    report["samples"].append(probe.sample("ON"))
             finally:
                 if watch:
                     try:
