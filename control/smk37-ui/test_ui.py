@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import types
 import unittest
+import numpy as np
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
@@ -157,32 +158,46 @@ class TestDisplay(unittest.TestCase):
                     self.assertEqual(motion.frame('test',0,5,0),0)
                     self.assertEqual(motion.frame('test',4,5,1),0)
                     mid=motion.frame('test',4,5,1.05)
-                    self.assertNotIn(mid,(0,16))
-                    self.assertEqual(motion.frame('test',4,5,1.25),16)
-                    self.assertEqual(motion.frame('changed',1,3,2),4)
+                    self.assertNotIn(mid,(0,32))
+                    self.assertEqual(motion.frame('test',4,5,1.25),32)
+                    self.assertEqual(motion.frame('changed',1,3,2),8)
                     self.assertEqual(namespace['main_menu_image'](options.index('black'),'black','black','', 'SMK37',encoder.visible_indices(connected),1).size,(240,240))
                     self.assertEqual(namespace['theme_menu_image']((0,False,(('Theme','Chaos'),('Eyes','On'),('Back',''))),'','#28e6ff',1).size,(240,240))
                     offsets=namespace['wheel_offsets']
                     self.assertEqual(dict(offsets(5,0))[4],-1)
-                    self.assertEqual(dict(offsets(5,19))[0],.25)
+                    self.assertEqual(dict(offsets(5,38))[0],.25)
                     self.assertEqual(len(dict(offsets(3,1))),3)
+                    # Organic shape, travelling wave, stronger beat one, and interaction pulses.
+                    field=namespace['liquid_field']
+                    self.assertFalse(np.array_equal(field(10,20,4),field(55,20,4)))
+                    self.assertFalse(np.array_equal(field(10,20,4),field(10,20,20)))
+                    self.assertGreater(np.asarray(field(10,20,0,True)).sum(),
+                                       np.asarray(field(10,20,0,False)).sum())
+                    self.assertFalse(np.array_equal(field(10,20,cue=8),field(10,20,cue=-8)))
+                    for digit in range(10):
+                        self.assertIsNotNone(namespace['liquid_digit'](digit).getbbox())
+                    cue=namespace['pulse_cue']
+                    self.assertEqual(cue((1,8,0),1),8)
+                    self.assertEqual(cue((1,-8,0),1),-8)
+                    self.assertEqual(cue((1,5,1),2),0)
+                    motion.reset()
+                    self.assertEqual(motion.frame('wrap',4,5,0),32)
+                    self.assertEqual(motion.frame('wrap',0,5,1,1),32)
+                    self.assertEqual(motion.frame('wrap',0,5,1.3,1),0)
                     # Render every animation frame of a connected-device wheel,
                     # and all four palettes, including long setting names.
                     from PIL import ImageColor
                     for a,b in (('#28e6ff','#ff28a0'),('#45ff83','#b4ffb0'),
                                 ('#ffaf1e','#ffe5a0'),('#9a46ff','#24f6ed')):
                         namespace['PROFILE'].update(primary=a,secondary=b)
-                        namespace['main_menu_image'].cache_clear()
-                        namespace['theme_menu_image'].cache_clear()
-                        bg=namespace['menu_background'](a,b)
-                        self.assertNotEqual(bg.getpixel((120,93)),bg.getpixel((120,92)))
-                        self.assertIs(bg,namespace['menu_background'](a,b))
-                        for cache in ('render_crt','crt_dashboard','crt_ring','render_idle','idle_background','face_art','eye_sprite'):
+                        grad=namespace['fluid_colours']('chaos',a,b,20)
+                        self.assertIs(grad,namespace['fluid_colours']('chaos',a,b,20))
+                        for cache in ('crt_dashboard','crt_ring','render_idle','idle_background','face_art','eye_sprite'):
                             namespace[cache].cache_clear()
                         self.assertEqual(namespace['render_crt'](128,'black',True,2,15,False,False,'SMK37','CUTOFF','black').size,(240,240))
                         self.assertEqual(namespace['render_idle'](128,'black',('normal',0,35,0),'SMK37','FX','black').size,(240,240))
 
-                        for frame in range(len(visible)*4):
+                        for frame in range(len(visible)*8):
                             im=namespace['main_menu_image'](options.index('black'),'black','black','',
                                 'SMK37',encoder.visible_indices(connected),frame)
                             self.assertEqual(im.size,(240,240))

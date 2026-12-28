@@ -103,7 +103,7 @@ def refresh_theme():
     THEMES=new; PROFILE=profile
     if not changed: return False
     SCAN_MASK=scan_mask()
-    for render in (scan_overlay,render_crt,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
+    for render in (scan_overlay,fluid_colours,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
         render.cache_clear()
     return True
 CYAN=(110,237,255)
@@ -111,7 +111,184 @@ PINK=(255,103,179)
 AMBER=(255,186,79)
 MINT=(110,247,185)
 
-@lru_cache(maxsize=RING_STEPS*2+1)
+# Liquid Chaos: low-resolution radial light field, upsampled in Pillow's C
+# renderer. Cache angle tables, palettes, numeral masks and text sprites,
+# never the cross-product of animation phase, palette, BPM and route.
+LIQ_SIZE=120
+LIQ_PHASES=256
+MORPH_PHASES=512
+LIQ_COLOURS=192
+RESAMPLE=getattr(Image,'Resampling',Image)
+ly,lx=np.mgrid[:LIQ_SIZE,:LIQ_SIZE].astype(np.float32)
+lx=(lx+.5)*240/LIQ_SIZE-120
+ly=(ly+.5)*240/LIQ_SIZE-120
+LIQ_RADIUS=np.hypot(lx,ly)
+LIQ_ANGLE=np.round((np.arctan2(lx,-ly)%math.tau)*LIQ_PHASES/math.tau).astype(np.intp)%LIQ_PHASES
+LIQ_THETA=np.arange(LIQ_PHASES,dtype=np.float32)*math.tau/LIQ_PHASES
+LIQ_GRAD=np.clip((lx+ly+180)*255/360,0,255).astype(np.uint8)
+LIQ_EDGE=np.clip((118-LIQ_RADIUS)*.8,0,1).astype(np.float32)
+# 1-D phosphor response: bright liquid outside the membrane, soft inward glow.
+LIQ_DIST=np.arange(-64,65,dtype=np.float32)
+LIQ_GLOW=(.70/(1+np.exp(-LIQ_DIST*.45))+.28*np.exp(-(LIQ_DIST/5.5)**2)+.19*np.exp(-(LIQ_DIST/14)**2))
+LIQ_GLOW=np.clip(LIQ_GLOW,0,1)
+
+@lru_cache(maxsize=512)
+def fluid_shape(morph):
+    t=morph*math.tau/MORPH_PHASES
+    a=LIQ_THETA
+    # Integer harmonics form a seamless long cycle, with no obvious repeated beat.
+    return 8*np.sin(a*2+3*t)+6*np.sin(a*3-4*t)+4*np.sin(a*5+2*t)+3*np.sin(a*7-t)
+
+@lru_cache(maxsize=RING_STEPS)
+def beat_ripple(step):
+    d=LIQ_THETA-step*math.tau/(RING_STEPS-1)
+    return 13*np.exp(3*(np.cos(d)-1))*(.7+.3*np.cos(d*4))
+
+def fluid_clock(now):
+    return int(now*38)%MORPH_PHASES
+
+def colour_clock(now):
+    return int(now*max(0,PROFILE['color_speed'])*8)%LIQ_COLOURS
+
+@lru_cache(maxsize=192)
+def fluid_colours(active,primary,secondary,colour):
+    a,b=map(ImageColor.getrgb,(primary,secondary))
+    t=colour/LIQ_COLOURS
+    if active=='chaos' and (primary,secondary)==fx.COLORS['chaos']:
+        import colorsys
+        # One contiguous hue family per frame, not isolated rainbow lights.
+        a=tuple(round(v*255) for v in colorsys.hsv_to_rgb(t,.92,.88))
+        b=tuple(round(v*255) for v in colorsys.hsv_to_rgb((t+.15)%1,.77,1))
+    else:
+        f=(1-math.cos(t*math.tau))/2
+        a,b=mix_colour(a,b,.28*f),mix_colour(b,a,.30*f)
+    # Build a smooth 256-entry diagonal gradient; palette changes are cached.
+    grad=np.rint(np.linspace(a,b,256,dtype=np.float32)).astype(np.uint8)
+    return grad,a,b
+
+def liquid_field(morph,colour,step=-1,downbeat=False,cue=0,menu=False):
+    # Signed cue: positive inward shock, negative outward/back pulse.
+    morph=morph%MORPH_PHASES
+    phase=max(0,step)/(RING_STEPS-1)
+    surge=math.exp(-phase*4.5) if downbeat and step>=0 else 0
+    shock=max(-1.,min(1.,cue/8))
+    shape=fluid_shape(morph)
+    radius=104+(.49 if menu else .88)*shape
+    if step>=0 and not menu:
+        radius=radius-.88*beat_ripple(step)-surge*(11+4*np.sin(LIQ_THETA*4+morph*math.tau/MORPH_PHASES))
+    elif not menu:
+        radius=radius-(1.4+1.4*math.sin(morph*math.tau/MORPH_PHASES))
+    radius=radius-shock*(9+3*np.sin(LIQ_THETA*4-morph*math.tau/MORPH_PHASES))
+    distance=np.clip(np.rint(LIQ_RADIUS-radius[LIQ_ANGLE]).astype(np.int16)+64,0,128)
+    light=LIQ_GLOW[distance]*LIQ_EDGE
+    light=np.minimum(light*(.82 if menu else .94)*(1+.43*surge+.38*abs(shock)),1)
+    grad,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
+    # C-backed lookup, one small RGB intermediate and one upscale per frame.
+    rgb=(grad[LIQ_GRAD]*light[:,:,None]).astype(np.uint8)
+    return Image.fromarray(rgb,'RGB').resize((240,240),RESAMPLE.BILINEAR)
+
+# These custom round-ended paths match the approved Liquid numeral concept.
+LIQUID_PATHS=(
+'M25 7 C4 7 4 57 25 57 S46 7 25 7 Z',
+'M12 17 Q24 14 27 7 L27 57',
+'M8 17 C9 -1 45 2 42 20 C40 33 9 36 8 56 Q25 59 43 55',
+'M9 10 Q42 -2 42 18 Q42 29 25 31 Q46 30 43 46 Q38 65 8 54',
+'M32 7 Q19 23 7 38 Q23 42 45 38 M34 8 Q30 35 34 57',
+'M42 8 Q25 5 10 9 L9 30 Q43 19 43 43 Q42 65 8 53',
+'M39 9 C8 -6 0 43 14 54 C37 71 55 38 34 29 Q18 21 9 38',
+'M7 9 Q25 5 43 9 Q23 32 18 57',
+'M25 7 C0 7 5 30 25 31 C50 31 49 57 25 57 C0 57 0 32 25 31 C48 29 50 7 25 7',
+'M41 28 Q23 44 10 29 C-6 4 34 -4 41 16 Q51 56 13 57',
+)
+
+@lru_cache(maxsize=10)
+def liquid_digit(n):
+    # Rasterize the original curves at 3x with rounded joins, then downsample.
+    tokens=iter(re.findall(r'[MLQCSZ]|-?[0-9]+',LIQUID_PATHS[n])); paths=[]; points=[]; p=(0,0); prev=None
+    def point(): return (float(next(tokens)),float(next(tokens)))
+    for op in tokens:
+        if op=='M':
+            if points: paths.append(points)
+            p=point(); points=[p]; prev=None; continue
+        if op=='Z':
+            points.append(points[0]); p=points[0]; prev=None; continue
+        if op=='L':
+            p=point(); points.append(p); prev=None; continue
+        if op=='C':
+            c1,c2,end=point(),point(),point()
+        elif op=='S':
+            c1=(2*p[0]-prev[0],2*p[1]-prev[1]) if prev else p
+            c2,end=point(),point()
+        else: # quadratic
+            q,end=point(),point()
+            c1=tuple(p[i]+2*(q[i]-p[i])/3 for i in (0,1))
+            c2=tuple(end[i]+2*(q[i]-end[i])/3 for i in (0,1))
+        for j in range(1,17):
+            t=j/16; u=1-t
+            points.append(tuple(u**3*p[i]+3*u*u*t*c1[i]+3*u*t*t*c2[i]+t**3*end[i] for i in (0,1)))
+        p=end; prev=c2 if op in ('C','S') else None
+    if points: paths.append(points)
+    mask=Image.new('L',(52*3,70*3)); d=ImageDraw.Draw(mask)
+    width=26; r=width/2
+    for path in paths:
+        xy=[((x+1)*3,(y+2)*3) for x,y in path]
+        d.line(xy,fill=255,width=width,joint='curve')
+        for x,y in xy: d.ellipse((x-r,y-r,x+r,y+r),fill=255)
+    return mask.resize((52,70),RESAMPLE.LANCZOS)
+
+@lru_cache(maxsize=48)
+def liquid_bpm(label,bounce):
+    mask=Image.new('L',(172,78)); d=ImageDraw.Draw(mask)
+    if label.isdigit() and len(label)<=3:
+        for i,n in enumerate(label):
+            digit=liquid_digit(int(n))
+            if bounce: digit=digit.resize((52,70+bounce),RESAMPLE.BILINEAR)
+            mask.paste(digit,((172-len(label)*50)//2+50*i,(78-digit.height)//2))
+    else:
+        d.text((86,39),label,font=wheel_font(48,True),anchor='mm',fill=255)
+    return mask,mask.filter(ImageFilter.GaussianBlur(4))
+
+def route_label(route,target):
+    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB','smk37':'SMK37 / SHRUB'}.get(route,'NO SYNTH')
+
+def keyboard_status(keyboard,layer):
+    return (keyboard or 'NO KEYS') + (' / '+layer if layer else '')
+
+def friendly_route(route,target):
+    return 'Off' if target=='off' else {'black':'Skiff','white':'FM-1 / Shrub','smk37':'SMK37 / Shrub'}.get(route,'No synth')
+
+@lru_cache(maxsize=32)
+def crt_dashboard(label,route,playing,beat_index,offline,error,keyboard=None,layer=None,target=None):
+    im=Image.new('RGB',(240,240)); d=ImageDraw.Draw(im)
+    a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
+    fit_text(d,'BPM',(120,60),wheel_font(12,True),(174,194,201),100)
+    for i in range(4):
+        x=90+i*20
+        colour=b if playing and i==beat_index else (40,48,55)
+        length=7 if playing and i==beat_index else 3
+        d.ellipse((x-length,154,x+length,158),fill=colour)
+    fit_text(d,friendly_route(route,target),(120,179),wheel_font(16,True),(218,233,235),166)
+    fit_text(d,keyboard_status(keyboard,layer),(120,194),wheel_font(10,True),
+             AMBER if layer=='CUTOFF' else (164,184,194),132)
+    if offline or error or not playing:
+        status='HOST OFFLINE' if offline else 'CONTROL ERROR' if error else 'STOPPED'
+        fit_text(d,status,(120,42),wheel_font(10,True),
+                 (255,145,112) if offline or error else (156,175,183),120)
+    return im
+
+def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None,morph=0,colour=0,cue=0):
+    label=str(round(bpm)) if bpm is not None else '--'
+    im=liquid_field(morph,colour,step,playing and beat_index==0,cue)
+    _,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
+    phase=max(0,step)/(RING_STEPS-1)
+    bounce=round(4*math.exp(-phase*4.5)) if playing and beat_index==0 else 0
+    digit,glow=liquid_bpm(label,bounce)
+    im.paste(mix_colour((0,0,0),b,.52),(34,72,206,150),glow)
+    im.paste((240,255,251),(34,72,206,150),digit)
+    im=ImageChops.add(im,crt_dashboard(label,route,playing,beat_index,offline,error,keyboard,layer,target))
+    return ImageChops.multiply(im,SCAN_MASK)
+
+@lru_cache(maxsize=1)
 def crt_ring(step, accent=False):
     # Compact watch-style progress rail, composited from pre-rendered frames.
     a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
@@ -129,40 +306,6 @@ def crt_ring(step, accent=False):
             d.arc((5,5,234,234),start-90,min(start+7,end)-90,
                   fill=mix_colour(a,b,start/360),width=3 if accent else 2)
     return im
-
-def route_label(route,target):
-    return 'ROUTING OFF' if target=='off' else {'black':'BLACK / SKIFF','white':'WHITE / SHRUB','smk37':'SMK37 / SHRUB'}.get(route,'NO SYNTH')
-
-def keyboard_status(keyboard,layer):
-    return (keyboard or 'NO KEYS') + (' / '+layer if layer else '')
-
-def friendly_route(route,target):
-    return 'Off' if target=='off' else {'black':'Skiff','white':'FM-1 / Shrub','smk37':'SMK37 / Shrub'}.get(route,'No synth')
-
-@lru_cache(maxsize=24)
-def crt_dashboard(label,route,playing,beat_index,offline,error,keyboard=None,layer=None,target=None):
-    im=Image.new('RGB',(240,240),(5,7,10)); d=ImageDraw.Draw(im)
-    a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
-    dim=mix_colour((5,7,10),a,.58)
-    status='HOST OFFLINE' if offline else 'CONTROL ERROR' if error else 'PLAYING' if playing else 'STOPPED'
-    fit_text(d,status,(120,53),wheel_font(11,True),
-             (255,148,112) if offline or error else a if playing else dim,152)
-    d.text((120,103),label,font=wheel_font(64,True),anchor='mm',fill=(242,247,251))
-    d.text((120,141),'BPM',font=wheel_font(11,True),anchor='mm',fill=a)
-    for i in range(4):
-        x=99+i*14
-        colour=b if playing and i==beat_index else mix_colour((5,7,10),a,.27)
-        d.rounded_rectangle((x-4,154,x+4,158),radius=2,fill=colour)
-    d.line((67,168,173,168),fill=mix_colour((5,7,10),a,.23))
-    fit_text(d,friendly_route(route,target),(120,184),wheel_font(17,True),b,170)
-    fit_text(d,keyboard_status(keyboard,layer),(120,203),wheel_font(10,True),
-             (255,190,85) if layer=='CUTOFF' else a,140)
-    return im
-
-@lru_cache(maxsize=96)
-def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None):
-    base=crt_dashboard(str(round(bpm)) if bpm is not None else '--',route,playing,beat_index,offline,error,keyboard,layer,target)
-    return ImageChops.multiply(ImageChops.add(base,crt_ring(step,playing and beat_index==0)),SCAN_MASK)
 
 # Dim cached faces; static frames need no SPI refresh, animation max 6 fps.
 import random
@@ -357,6 +500,7 @@ class EncoderControl:
     def __init__(self):
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
+        self.visual_event = (0.0, 0, 0)
         self.token = None
         self.stop = threading.Event()
         self.encoder = self.button = None
@@ -416,6 +560,7 @@ class EncoderControl:
                 event = None
             try:
                 if event == 'hold':
+                    if opened: self.visual_event = (time.monotonic(), -8, -1)
                     wake = time.monotonic() + 5
                     if theme_menu is not None:
                         # Changes are live; closing the theme submenu retains them.
@@ -427,6 +572,8 @@ class EncoderControl:
                         error = ''
                     # A hold on the dashboard has no transport/routing action.
                 elif event == 'press':
+                    back = opened and (self.OPTIONS[selected]=='back' if theme_menu is None else theme_menu.KEYS[theme_menu.index]=='back')
+                    self.visual_event = (time.monotonic(), -8 if back else 8, 0)
                     wake = time.monotonic() + 5
                     if not opened:
                         opened = True
@@ -472,6 +619,8 @@ class EncoderControl:
                             pending = item
                             break
                         delta += item
+                    if delta and opened:
+                        self.visual_event = (time.monotonic(), 5, 1 if delta>0 else -1)
                     if theme_menu is not None:
                         if delta: theme_menu.rotate(delta)
                         error=''
@@ -519,68 +668,43 @@ def wheel_font(size, bold=False):
 def mix_colour(a,b,t):
     return tuple(round(x+(y-x)*t) for x,y in zip(a,b))
 
+MENU_STEPS=8
+
 class MenuMotion:
-    """Four quantized easing steps; retarget during rapid encoder motion."""
+    """Time-based, wraparound easing; retain current position when retargeting."""
     def __init__(self):
-        self.key = None
-        self.start = self.end = self.at = 0.0
+        self.key=None
+        self.start=self.end=self.at=0.0
 
-    def position(self, now):
-        t = min(1., max(0., (now-self.at)/.20))
-        ease = 1-(1-t)**2
-        return self.start+(self.end-self.start)*ease
+    def position(self,now):
+        t=min(1.,max(0.,(now-self.at)/.23))
+        return self.start+(self.end-self.start)*(1-(1-t)**3)
 
-    def frame(self, key, index, count, now):
-        if key != self.key:
-            self.key = key
-            self.start = self.end = float(index)
-            self.at = now
-        elif int(self.end) % count != index:
-            current = self.position(now)
-            delta = (index-current+count/2)%count-count/2
-            self.start, self.end, self.at = current, current+delta, now
-            # End is exactly an integer, even after rapid detents.
-            self.end = float(round(self.end))
-        return round(self.position(now)*4) % (count*4)
+    def frame(self,key,index,count,now,direction=0):
+        if key!=self.key:
+            self.key=key
+            self.start=self.end=float(index)
+            self.at=now
+        elif round(self.end)%count!=index:
+            current=self.position(now)
+            # Pick the requested wrap direction when an actual encoder detent
+            # is available; otherwise choose the shortest arc (hotplug refresh).
+            old=round(self.end)
+            delta=(index-old)%count
+            if direction<0: delta=delta-count
+            elif not direction and delta>count/2: delta-=count
+            self.start,self.end,self.at=current,float(old+delta),now
+        return round(self.position(now)*MENU_STEPS)%(count*MENU_STEPS)
 
     def reset(self):
-        self.key = None
+        self.key=None
 
-@lru_cache(maxsize=4)
-def menu_background(primary,secondary):
-    # Build the themed rim and gradient focus capsule only on a theme change.
-    a,b=map(ImageColor.getrgb,(primary,secondary))
-    im=Image.new('RGB',(240,240),(5,7,10))
-    d=ImageDraw.Draw(im)
-    d.ellipse((4,4,235,235),outline=mix_colour((0,0,0),a,.22),width=1)
-    for i in range(48):
-        theta=i*math.tau/48
-        colour=mix_colour(a,b,(1-math.cos(theta))/2)
-        r=111 if i%4==0 else 114
-        d.line((120+r*math.sin(theta),120-r*math.cos(theta),
-                120+116*math.sin(theta),120-116*math.cos(theta)),
-                fill=mix_colour((0,0,0),colour,.36),width=1)
-    # Fixed focus slot; labels scroll through it, rather than jumping separately.
-    size=(198,54)
-    capsule=Image.new('RGB',size)
-    cd=ImageDraw.Draw(capsule)
-    for x in range(size[0]):
-        colour=mix_colour(a,b,x/(size[0]-1))
-        cd.line((x,0,x,size[1]-1),fill=colour)
-    mask=Image.new('L',size)
-    ImageDraw.Draw(mask).rounded_rectangle((0,0,197,53),radius=26,fill=255)
-    im.paste(capsule,(21,93),mask)
-    inner=Image.new('RGB',size)
-    idraw=ImageDraw.Draw(inner)
-    for x in range(size[0]):
-        colour=mix_colour(a,b,x/(size[0]-1))
-        idraw.line((x,0,x,size[1]-1),fill=mix_colour((5,8,13),colour,.21))
-    mask=Image.new('L',size)
-    ImageDraw.Draw(mask).rounded_rectangle((2,2,195,51),radius=24,fill=255)
-    im.paste(inner,(21,93),mask)
-    return im
+def pulse_cue(event,now):
+    when,amplitude,_=event
+    elapsed=max(0,now-when)
+    return round(amplitude*math.exp(-elapsed/(.14 if abs(amplitude)<8 else .19))) if elapsed<.55 else 0
 
-def fit_text(d, text, xy, font, colour, width, anchor='mm'):
+def fit_text(d,text,xy,font,colour,width,anchor='mm'):
     text=str(text)
     if d.textlength(text,font=font)>width:
         while text and d.textlength(text+'…',font=font)>width:
@@ -589,86 +713,88 @@ def fit_text(d, text, xy, font, colour, width, anchor='mm'):
     d.text(xy,text,font=font,anchor=anchor,fill=colour)
 
 def wheel_offsets(count,frame):
-    position=frame/4
+    position=frame/MENU_STEPS
     return tuple((n,(n-position+count/2)%count-count/2) for n in range(count))
 
-def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=False,active=None):
-    secondary=PROFILE['secondary']
-    a,b=map(ImageColor.getrgb,(primary,secondary))
-    im=menu_background(primary,secondary).copy()
+@lru_cache(maxsize=192)
+def radial_text(label,value,offset_q):
+    offset=offset_q/MENU_STEPS
+    dist=abs(offset)
+    focus=max(0,1-dist)
+    size=max(11,round(21-6*dist))
+    mask=Image.new('L',(178,48)); d=ImageDraw.Draw(mask)
+    font=wheel_font(size,focus>.45)
+    width=166 if dist<.5 else max(90,round(166-20*dist))
+    while size>11 and d.textlength(label,font=font)>width:
+        size-=1; font=wheel_font(size,focus>.45)
+    if value and dist<.55:
+        fit_text(d,label,(89,16),font,255,width)
+        fit_text(d,value,(89,34),wheel_font(12,True),255,width)
+    else:
+        fit_text(d,label,(89,24),font,255,width)
+    box=mask.getbbox()
+    if box is None: return mask,mask
+    # Retain a small margin for the luminous selected label.
+    box=(max(0,box[0]-12),max(0,box[1]-8),min(178,box[2]+12),min(48,box[3]+8))
+    mask=mask.crop(box).rotate(-offset*15,RESAMPLE.BICUBIC,expand=True)
+    return mask,mask.filter(ImageFilter.GaussianBlur(3))
+
+def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=False,active=None,morph=0,colour=0,cue=0):
+    im=liquid_field(morph,colour,cue=cue,menu=True)
+    _,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
     d=ImageDraw.Draw(im)
-    black=(5,7,10)
-    # Draw distant rows first. A convex left edge and scale/fade give the
-    # impression of a wheel wrapping around the round panel.
     for n,offset in sorted(wheel_offsets(len(rows),frame),key=lambda row:-abs(row[1])):
-        distance=abs(offset)
-        if distance>1.66: continue
+        dist=abs(offset)
+        if dist>2.05: continue
         _,label,value=rows[n]
-        y=120+44*offset
-        left=34+round(20*distance**1.65)
-        right=206-round(18*distance**1.65)
-        focus=max(0.,1-distance)
-        fade=max(0.,1-distance/1.7)
-        accent=mix_colour(a,b,min(1.,distance/1.7))
-        colour=mix_colour(black,accent,.58+.37*fade)
-        colour=mix_colour(colour,(244,249,252),focus*.9)
-        font=wheel_font(round(13+8*focus),focus>.55)
-        if value:
-            # Stack the focused setting/value so long labels and hex colours fit.
-            if distance<.55:
-                size=font.size
-                while size>13 and d.textlength(label,font=font)>right-left-12:
-                    size-=1; font=wheel_font(size,True)
-                fit_text(d,label,(left,y-8),font,colour,right-left-12,'lm')
-                fit_text(d,value,(left,y+13),wheel_font(12,True),accent,right-left-12,'lm')
-            else:
-                fit_text(d,label,(left,y),font,colour,right-left,'lm')
-        else:
-            size=font.size
-            while size>13 and d.textlength(label,font=font)>right-left-12:
-                size-=1; font=wheel_font(size,focus>.55)
-            fit_text(d,label,(left,y),font,colour,right-left-12,'lm')
-        if n==active:
-            dot=mix_colour(black,b,.40+.60*fade)
-            d.ellipse((right-6,y-3,right,y+3),fill=dot)
-    # A small progress track follows the circular edge, not the scrolling rows.
-    count=len(rows)
-    if count>1:
-        d.arc((10,10,230,230),-43,43,fill=mix_colour(black,a,.32),width=2)
-        pos=(frame/4)%count
-        mid=-43+86*pos/count
-        d.arc((10,10,230,230),mid,min(43,mid+max(5,70/count)),fill=b,width=2)
-    fit_text(d,header,(120,31),wheel_font(12,True),a,150)
-    fit_text(d,error or ('TURN · PRESS DONE' if editing else hint),(120,200),MENU_SMALL,
-             (255,145,125) if error else a,162)
-    d.text((120,216),'HOLD: BACK',font=MENU_RING_FONT,anchor='mm',fill=mix_colour(black,b,.62))
+        angle=offset*.52
+        x=120+(math.cos(angle)-1)*103
+        y=120+math.sin(angle)*91
+        mask,glow=radial_text(label,value,round(offset*MENU_STEPS))
+        xy=(round(x-mask.width/2),round(y-mask.height/2))
+        focus=max(0.,1-dist)
+        fade=max(.12,1-dist*.43)
+        # Glow follows the physical centre, not the destination index, so
+        # the old and new options naturally crossfade through the focus.
+        if focus>.15:
+            glow_col=mix_colour((0,0,0),b,min(1,focus*(.86+abs(cue)*.04)))
+            im.paste(glow_col,xy,glow)
+        text_col=mix_colour((20,27,32),(241,255,251),fade)
+        im.paste(text_col,xy,mask)
+        if n==active and dist<1.5:
+            dot_x=min(209,round(x+mask.width/2+3))
+            d.ellipse((dot_x-2,round(y)-2,dot_x+2,round(y)+2),fill=b)
+    fit_text(d,header,(120,40),wheel_font(10,True),(180,200,209),142)
+    fit_text(d,error or ('TURN · PRESS DONE' if editing else hint),(120,192),MENU_SMALL,
+             (255,145,125) if error else (174,197,203),162)
+    fit_text(d,'HOLD: BACK',(120,205),MENU_RING_FONT,(145,166,174),112)
     return ImageChops.multiply(im,SCAN_MASK)
 
-@lru_cache(maxsize=32)
-def theme_menu_image(menu,error,primary,frame=None):
+def theme_menu_image(menu,error,primary,frame=None,morph=0,colour=0,cue=0):
     index,edit,rows=menu
     items=tuple((label.upper(),label,value) for label,value in rows)
-    return draw_carousel(items,index,index*4 if frame is None else frame,'THEMES / FX',
+    return draw_carousel(items,index,index*MENU_STEPS if frame is None else frame,'THEMES / FX',
                          'Adjust value' if edit else 'Select setting',
-                         'PRESS: DONE' if edit else 'PRESS: BACK' if rows[index][0]=='Back' else 'PRESS: EDIT',primary,error,edit)
+                         'PRESS: DONE' if edit else 'PRESS: BACK' if rows[index][0]=='Back' else 'PRESS: EDIT',
+                         primary,error,edit,morph=morph,colour=colour,cue=cue)
 
-def menu_frame(view,motion,now):
+def menu_frame(view,motion,now,direction=0):
     _,selected,state,error,_=view
     theme=state.get('_fx_menu')
     if theme is not None:
         index,edit,rows=theme
-        return motion.frame(('themes',tuple(label for label,_ in rows)),index,len(rows),now)
+        return motion.frame(('themes',tuple(label for label,_ in rows)),index,len(rows),now,direction)
     visible=EncoderControl.visible_indices(state)
-    return motion.frame(('main',visible),visible.index(EncoderControl.normalize_selection(selected,state)),len(visible),now)
+    return motion.frame(('main',visible),visible.index(EncoderControl.normalize_selection(selected,state)),len(visible),now,direction)
 
-def encoder_menu(view,frame=None):
-    opened, selected, state, error, wake = view
+def encoder_menu(view,frame=None,morph=0,colour=0,cue=0):
+    opened,selected,state,error,wake=view
     if state.get('_fx_menu') is not None:
-        return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'],frame)
-    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'),EncoderControl.visible_indices(state),frame)
+        return theme_menu_image(state['_fx_menu'],error,PROFILE['primary'],frame,morph,colour,cue)
+    return main_menu_image(selected,state.get('target'),state.get('route'),error,state.get('keyboard'),
+                           EncoderControl.visible_indices(state),frame,morph,colour,cue)
 
-@lru_cache(maxsize=32)
-def main_menu_image(selected,target,route,error,keyboard=None,visible=None,frame=None):
+def main_menu_image(selected,target,route,error,keyboard=None,visible=None,frame=None,morph=0,colour=0,cue=0):
     visible=visible or EncoderControl.visible_indices({})
     if selected not in visible: selected=EncoderControl.OPTIONS.index('off')
     index=visible.index(selected)
@@ -677,8 +803,9 @@ def main_menu_image(selected,target,route,error,keyboard=None,visible=None,frame
     active_key=route if target=='auto' else target
     active=next((n for n,i in enumerate(visible) if EncoderControl.OPTIONS[i]==active_key),None)
     hint='PRESS: OPEN' if key=='themes' else 'PRESS: EXIT' if key=='back' else 'PRESS: SELECT'
-    return draw_carousel(rows,index,index*4 if frame is None else frame,'KEYBOARD',
-                         route_label(route,target),hint,PROFILE['primary'],error,active=active)
+    return draw_carousel(rows,index,index*MENU_STEPS if frame is None else frame,'KEYBOARD',
+                         route_label(route,target),hint,PROFILE['primary'],error,active=active,
+                         morph=morph,colour=colour,cue=cue)
 
 # Warm only the static ring frames; no per-frame blur or firmware theme fades.
 crt_ring(-1)
@@ -791,20 +918,20 @@ try:
             theme_poll=now+1
             if refresh_theme():
                 previous=None
-                theme_menu_image.cache_clear()
-                main_menu_image.cache_clear()
-                menu_background.cache_clear()
                 idle_face.reset()
                 play_until=play_next=0
         menu_view = encoder.view
+        visual_event=encoder.visual_event
+        morph=fluid_clock(now); colour=colour_clock(now); cue=pulse_cue(visual_event,now)
         if menu_view[0]:
             last_activity = now
             idle_face.reset()
             menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3], menu_view[2].get('_fx_menu'))
-            frame = menu_frame(menu_view,motion,now)
-            if (menu_state, frame, scan_phase(now)) != previous:
-                show(encoder_menu(menu_view,frame))
-                previous = (menu_state, frame, scan_phase(now))
+            frame = menu_frame(menu_view,motion,now,visual_event[2] if now-visual_event[0]<.4 else 0)
+            menu_key=(menu_state,frame,morph,colour,cue,scan_phase(now))
+            if menu_key != previous:
+                show(encoder_menu(menu_view,frame,morph,colour,cue))
+                previous=menu_key
             # UDP clock/state is still drained above while the menu is open.
             fps_start=now
             fps_count=0
@@ -850,9 +977,9 @@ try:
             if now<play_until: face=play_face.state(now)
         else:
             play_until=play_next=0
-        key=(state,scan_phase(now),face)
+        key=(state,morph,colour,cue,scan_phase(now),face)
         if key != previous:
-            im = render_crt(*state)
+            im = render_crt(*state,morph=morph,colour=colour,cue=cue)
             if face is not None:
                 im=im.copy()
                 box=(84,17,156,47)
@@ -873,4 +1000,3 @@ finally:
     spi.close()
     dc.close()
     rst.close()
-

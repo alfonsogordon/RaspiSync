@@ -1,0 +1,65 @@
+# Liquid Chaos display
+
+Based on development/ui-overhaul (ba2f49e). Only the display program is installed.
+The existing host, web server, MIDI and USB/SPI configuration, mixer firmware,
+systemd scheduling, saved theme settings and hotspot are not changed.
+
+- Organic membrane with contiguous colour gradients, travelling per-beat ripples
+  and a stronger beat-one attack/decay, with custom rounded Bézier BPM numerals.
+- Connected-only radial destination and theme menus, curved rotation, focus
+  glow, detent and confirmation pulses, and reverse back pulse.
+- Existing encoder actions, 0.7-second hold, saved theme palette and controls,
+  idle and optional playback eyes retained. All four themes use their colours.
+- Polar radius/angle lookup tables, small 120x120 light field, bounded caches
+  of palettes, text/numeral masks and morph shapes, C-backed image scaling.
+  The existing RGB565 packer, SPI transfer and 40 fps ceiling remain intact.
+  There are no render calls in the host or audio/MIDI callbacks.
+
+## Validation and performance
+
+5 UI tests (including render variants, four palettes, wrap directions, glow
+pulses and beat-one intensity) and 21 existing host tests passed using mocked
+hardware. Dashboard and radial menu rendered at native size in all themes.
+Local x86_64 benchmark (400 timed frames after 20 warm-up frames, including
+RGB565 fallback conversion; no SPI transfer or physical panel):
+
+| Renderer | Dashboard mean / p95 ms | Menu mean / p95 ms |
+| --- | ---: | ---: |
+| Previous overhaul | 1.05 / 3.41 | 0.38 / 0.44 |
+| Liquid Chaos | 2.13 / 3.16 | 2.60 / 4.61 |
+
+This is not a Pi 3 benchmark or a MIDI timing measurement. The animated frame
+cost is higher than the previous static menu. The real frame rate will depend
+on SPI, the OS display CPU budget and Pi thermal/power state. To benchmark
+on the Pi when not performing (no GPIO/SPI access in the benchmark):
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/benchmark-liquid.py >/tmp/benchmark-liquid.py &&
+PYTHONPATH=/opt/raspisync-display nice -n 19 python3 /tmp/benchmark-liquid.py /opt/raspisync-display/gc9a01_live_neon.py
+```
+
+During normal playback the existing display FPS logger is still available:
+`journalctl -u raspisync-display -n 80 --no-pager | grep 'Display FPS'`.
+
+## Install
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-chaos.sh | bash -s -- FETCH_HEAD
+```
+
+The installer accepts the verified overhaul, themed-wheel, cleanup and original
+themed display blobs. It checks the theme module and candidate hashes, saves the
+exact prior display file and automatically restores it if the display service
+fails to start. Unknown versions are rejected without changes. The host remains
+running and the AP and mixer are untouched.
+
+## Roll back
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-chaos.sh | bash -s -- rollback
+```
+
+Only the display file is restored. No firmware flash or main merge.
