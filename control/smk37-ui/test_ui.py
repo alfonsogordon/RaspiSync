@@ -256,6 +256,40 @@ class TestDisplay(unittest.TestCase):
                     plan=namespace['wheel_layout'](rows,steps//2)
                     self.assertTrue(any(item[1]>1.4 for item in plan))
                     self.assertGreater(len(plan),len(rows))
+                    # Playback takeover is rare, temporary, optional and separate
+                    # from the idle face. Disabling it cancels an active burst.
+                    import random
+                    glitch=namespace['PlaybackGlitch'](random.Random(7))
+                    self.assertIsNone(glitch.state(0,True,4,2))
+                    self.assertTrue(28<=glitch.next_at<=60)
+                    fire=glitch.next_at
+                    self.assertIsNone(glitch.state(fire-.01,True,4,2))
+                    face=glitch.state(fire,True,4,2)
+                    self.assertIn(face[0],('glitch','tear','split','noise','evil'))
+                    self.assertTrue(.75<=glitch.until-fire<=1.25)
+                    self.assertTrue(28<=glitch.next_at-glitch.until<=60)
+                    self.assertNotEqual(face[3],glitch.state(fire+.2,True,4,2)[3])
+                    self.assertIsNone(glitch.state(fire+.3,False,4,2))
+                    self.assertIsNone(glitch.next_at)
+                    self.assertIsNone(glitch.state(fire+1,True,0,2))
+                    self.assertIsNone(glitch.state(fire+2,True,4,2))
+                    self.assertGreater(glitch.next_at,fire+29)
+                    finish=glitch.next_at
+                    glitch.state(finish,True,4,2)
+                    self.assertIsNone(glitch.state(glitch.until+.01,True,4,2))
+                    args=(124,'black',True,0,8,False,False,'SMK37','FX','black')
+                    render=namespace['render_play_glitch']
+                    normal=namespace['render_crt'](*args,morph=20,colour=40)
+                    self.assertEqual(render(*args,morph=20,colour=40).tobytes(),normal.tobytes())
+                    burst=render(*args,morph=20,colour=40,face=('glitch',0,25,2))
+                    self.assertEqual(burst.size,(240,240))
+                    self.assertNotEqual(burst.tobytes(),normal.tobytes())
+                    next_beat=render(124,'black',True,1,20,False,False,'SMK37','FX','black',
+                                     morph=20,colour=40,face=('glitch',0,25,2))
+                    self.assertNotEqual(burst.tobytes(),next_beat.tobytes())
+                    stopped=(124,'black',False,-1,-1,False,False,'SMK37','FX','black')
+                    self.assertEqual(render(*stopped,face=('glitch',0,25,2)).tobytes(),
+                                     namespace['render_crt'](*stopped).tobytes())
                     # Original idle glitches remain distinct and have the same trigger.
                     self.assertEqual(namespace['IDLE_AFTER'],30)
                     face=namespace['face_art']
@@ -270,7 +304,7 @@ class TestDisplay(unittest.TestCase):
                         namespace['PROFILE'].update(primary=a,secondary=b)
                         grad=namespace['fluid_colours']('chaos',a,b,20)
                         self.assertIs(grad,namespace['fluid_colours']('chaos',a,b,20))
-                        for cache in ('crt_dashboard','crt_ring','render_idle','idle_background','face_art','eye_sprite'):
+                        for cache in ('crt_dashboard','crt_ring','render_idle','idle_background','face_art','eye_sprite','playback_face_layer'):
                             namespace[cache].cache_clear()
                         self.assertEqual(namespace['render_crt'](128,'black',True,2,15,False,False,'SMK37','CUTOFF','black').size,(240,240))
                         self.assertEqual(namespace['render_idle'](128,'black',('normal',0,35,0),'SMK37','FX','black').size,(240,240))

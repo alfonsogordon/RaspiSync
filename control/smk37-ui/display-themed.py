@@ -88,7 +88,7 @@ def refresh_theme():
     changed=active!=THEMES["active"] or profile!=PROFILE
     THEMES=new; PROFILE=profile
     if not changed: return False
-    for render in (fluid_colours,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
+    for render in (fluid_colours,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,playback_face_layer):
         render.cache_clear()
     return True
 CYAN=(110,237,255)
@@ -378,6 +378,41 @@ class IdleFace:
         if self.event in ('code','rain','corrupt','scope'): step=0
         return (self.event,self.look,step,int(now*8)%12 if self.event not in ("normal","look","evil","blink") else 0)
 
+class PlaybackGlitch:
+    """Rare visual-only face takeover; independent of the idle scheduler."""
+    def __init__(self,rng=None):
+        self.rng=rng if rng is not None else random.Random()
+        self.reset()
+
+    def reset(self):
+        self.next_at=None
+        self.started=self.until=0.
+        self.event=None
+        self.look=0
+
+    def delay(self,rate):
+        # Default rate 4: approximately 28–60 seconds between appearances.
+        return self.rng.uniform(28,60)*4/max(1,rate)
+
+    def state(self,now,enabled,rate,colour_speed):
+        if not enabled or not rate:
+            self.reset()
+            return None
+        if self.next_at is None:
+            self.next_at=now+self.delay(rate)
+        if now>=self.next_at:
+            self.started=now
+            self.until=now+self.rng.uniform(.75,1.25)
+            self.next_at=self.until+self.delay(rate)
+            self.event=self.rng.choice(('glitch','tear','split','noise','evil'))
+            self.look=self.rng.choice((-1,0,1))
+        if now>=self.until or self.event is None:
+            return None
+        # Relative animation time prevents uneven jumps between glitch bursts.
+        frame=int((now-self.started)*12)
+        step=int(now*colour_speed*6)%96
+        return self.event,self.look,step,frame
+
 def eye_palette():
     a,b=map(ImageColor.getrgb,(PROFILE["primary"],PROFILE["secondary"]))
     if THEMES["active"]=="chaos":
@@ -448,13 +483,42 @@ def face_art(event,look,step,frame):
                 x=rng.randrange(40,170); d.line((x,y,x+rng.randrange(5,30),y),fill=rng.choice(colours))
     return im
 
-@lru_cache(maxsize=96)
-def play_sprite(face):
-    # Tiny overlay above BPM label; never covers BPM / beat / routing.
-    event,look,step,frame=face
-    if event not in ("glitch","tear","split","noise","evil","blink"):
-        event="normal"
-    return face_art(event,look,step,frame).crop((30,78,210,153)).resize((72,30),getattr(Image,"Resampling",Image).BILINEAR)
+@lru_cache(maxsize=48)
+def playback_face_layer(label,route,keyboard,layer,target,face):
+    # Full-size Chaos eyes replace the centre digits during a short takeover.
+    # Keep compact BPM and routing labels in the same positions as idle.
+    im=face_art(*face).copy()
+    d=ImageDraw.Draw(im)
+    a,b=map(ImageColor.getrgb,(PROFILE['primary'],PROFILE['secondary']))
+    if face[0]!='evil':
+        d.line([(83,131),(98,145),(120,150),(142,145),(157,131)],fill=b,width=3)
+    d.text((120,45),label+' BPM',font=wheel_font(14,True),anchor='mm',fill=a)
+    fit_text(d,friendly_route(route,target),(120,179),wheel_font(16,True),(218,233,235),166)
+    fit_text(d,keyboard_status(keyboard,layer),(120,194),wheel_font(10,True),
+             AMBER if layer=='CUTOFF' else (164,184,194),132)
+    return im
+
+def render_play_glitch(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None,
+                       morph=0,colour=0,cue=0,energy=None,face=None):
+    # The real beat still drives the membrane. Only the visual composition
+    # changes; no clock state is paused, restarted, or generated here.
+    if face is None or not playing:
+        return render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard,layer,target,morph,colour,cue,energy)
+    im=liquid_field(morph,colour,step,beat_index==0,cue,energy=energy)
+    label=str(round(bpm)) if bpm is not None else '--'
+    im=ImageChops.add(im,playback_face_layer(label,route,keyboard,layer,target,face))
+    # Tear the entire frame, including the membrane, in a few narrow bands.
+    # A seeded local PRNG keeps the same pattern until the next glitch frame.
+    frame=face[3]
+    rng=random.Random(1709+frame*37)
+    power=PROFILE['glitch_power']
+    for _ in range(2+power):
+        y=rng.randrange(28,213); h=rng.randrange(2,5+power)
+        shift=rng.choice((-1,1))*rng.randrange(3,5+power*4)
+        strip=im.crop((0,y,240,y+h))
+        im.paste((0,0,0),(0,y,240,y+h))
+        im.paste(strip,(shift,y))
+    return im
 
 @lru_cache(maxsize=1)
 def idle_background():
@@ -856,7 +920,7 @@ def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=F
 
 def theme_menu_image(menu,error,primary,frame=None,morph=0,colour=0,cue=0):
     index,edit,rows=menu
-    items=tuple((label.upper(),label,value) for label,value in rows)
+    items=tuple((label.upper(),'Playback glitches' if label=='Playback eyes' else label,value) for label,value in rows)
     return draw_carousel(items,index,index*MENU_STEPS if frame is None else frame,'THEMES / FX',
                          'Adjust value' if edit else 'Select setting',
                          'PRESS: DONE' if edit else 'PRESS: BACK' if rows[index][0]=='Back' else 'PRESS: EDIT',
@@ -941,9 +1005,7 @@ try:
     idle_wake = IdleWake(idle_start)
     membrane = MembraneActivity()
     idle_face = IdleFace()
-    play_face = IdleFace()
-    play_until=0.0
-    play_next=0.0
+    playback_glitch = PlaybackGlitch()
     theme_poll=0.0
     fps_start = idle_start
     fps_count = 0
@@ -996,11 +1058,12 @@ try:
             if refresh_theme():
                 previous=None
                 idle_face.reset()
-                play_until=play_next=0
+                playback_glitch.reset()
         menu_view = encoder.view
         visual_event=encoder.visual_event
         morph=fluid_clock(now); colour=colour_clock(now); cue=pulse_cue(visual_event,now)
         if menu_view[0]:
+            playback_glitch.reset()
             membrane.level(playing,now)
             idle_wake.idle(now,playing,True,encoder.last_interaction,False,PROFILE['idle_face'])
             idle_face.reset()
@@ -1022,6 +1085,7 @@ try:
             keyboard = layer = target = None
             playing = False
         energy=membrane.level(playing,now)
+        face=playback_glitch.state(now,playing and PROFILE["play_eyes"],PROFILE["glitch_rate"],PROFILE["color_speed"])
         if idle_wake.idle(now,playing,False,encoder.last_interaction,offline,PROFILE['idle_face']):
             idle_state = ('idle',bpm,route,idle_face.state(now),keyboard,layer,target)
             if idle_state != previous:
@@ -1041,26 +1105,9 @@ try:
             fps_start=now
             fps_count=0
             fps_playing=playing
-        face=None
-        if playing and PROFILE["play_eyes"]:
-            if not play_next: play_next=now+play_face.delay()
-            if now>=play_next:
-                play_until=now+play_face.rng.uniform(.7,1.6)
-                play_next=play_until+play_face.delay()*2
-                play_face.reset()
-                play_face.state(now)
-                play_face.event=play_face.rng.choice(("normal","glitch","tear","split","noise","evil")) if PROFILE["glitch_rate"] else "normal"
-                play_face.event_end=play_until
-            if now<play_until: face=play_face.state(now)
-        else:
-            play_until=play_next=0
         key=(state,morph,colour,cue,face,energy)
         if key != previous:
-            im = render_crt(*state,morph=morph,colour=colour,cue=cue,energy=energy)
-            if face is not None:
-                im=im.copy()
-                box=(84,17,156,47)
-                im.paste(ImageChops.add(im.crop(box),play_sprite(face)),box)
+            im = render_play_glitch(*state,morph=morph,colour=colour,cue=cue,energy=energy,face=face)
             show(im)
             previous = key
             fps_count+=1

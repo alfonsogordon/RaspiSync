@@ -135,7 +135,7 @@ cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
 git show FETCH_HEAD:control/smk37-ui/install-liquid-smooth.sh | bash -s -- rollback
 ```
 
-## Liquid Rest
+## Liquid Rest (superseded by Liquid Glitch)
 
 The membrane eases outward and dims when transport stops (550 ms release);
 a real transport start restores the animated membrane (180 ms attack with a
@@ -156,7 +156,7 @@ Install:
 
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
-git show FETCH_HEAD:control/smk37-ui/install-liquid-idle.sh | bash -s -- FETCH_HEAD
+git show 4261eec60450915277b2533ed66e68c4373befb1:control/smk37-ui/install-liquid-idle.sh | bash -s -- 4261eec60450915277b2533ed66e68c4373befb1
 ```
 
 Rollback:
@@ -164,4 +164,37 @@ Rollback:
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
 git show FETCH_HEAD:control/smk37-ui/install-liquid-idle.sh | bash -s -- rollback
+```
+
+## Liquid Glitch
+
+Optional playback face takeovers now replace the tiny eyes overlay with
+full-size Chaos eyes and a glitching mouth. The live beat membrane and
+compact BPM/route indicators are retained, with whole-frame tearing for
+0.75–1.25 seconds. At the default glitch rate of 4 the gap is 28–60 seconds;
+lower rates increase the gap. Rate zero disables glitches.
+
+In the Pi Themes / FX menu, turn **Playback glitches** on or off. The
+existing saved `play_eyes` per-theme flag is reused, so an existing Off
+setting remains Off, and the AP web option ("Random eyes during playback")
+still controls the same feature. Idle glitch timing and wake rules are
+unchanged. Playback glitches cancel immediately on stop/menu entry or on
+the next theme poll after disabling the setting.
+
+All 26 hardware-free tests passed. The normal renderer is unchanged and
+the takeover only adds visual composition within the existing display service.
+No clock, routing, hotspot, firmware or service scheduling changes.
+
+Install:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-glitch.sh | bash -s -- FETCH_HEAD
+```
+
+Rollback:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-glitch.sh | bash -s -- rollback
 ```
