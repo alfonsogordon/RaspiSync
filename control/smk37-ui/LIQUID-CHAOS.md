@@ -103,7 +103,7 @@ cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
 git show FETCH_HEAD:control/smk37-ui/install-liquid-fast.sh | bash -s -- rollback
 ```
 
-## Liquid Smooth
+## Liquid Smooth (superseded by Liquid Rest)
 
 Reverses the visual motion of the radial wheel only: a positive encoder detent
 still advances the same logical item, but that item enters from above. BPM
@@ -125,7 +125,7 @@ Install:
 
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
-git show FETCH_HEAD:control/smk37-ui/install-liquid-smooth.sh | bash -s -- FETCH_HEAD
+git show 8234e556f6c00a664335a11154d06805b1ee4447:control/smk37-ui/install-liquid-smooth.sh | bash -s -- 8234e556f6c00a664335a11154d06805b1ee4447
 ```
 
 Rollback:
@@ -133,4 +133,35 @@ Rollback:
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
 git show FETCH_HEAD:control/smk37-ui/install-liquid-smooth.sh | bash -s -- rollback
+```
+
+## Liquid Rest
+
+The membrane eases outward and dims when transport stops (550 ms release);
+a real transport start restores the animated membrane (180 ms attack with a
+strong downbeat). The stopped BPM remains readable, without a tempo ripple.
+The menu styling and pulses are unchanged.
+
+With idle enabled, the display enters Chaos idle 30 seconds after the last
+physical encoder action or transport stop. Notes, expression, mixer activity,
+route/status updates, BPM heartbeats and stray clock messages do not reset
+the timer. Encoder rotation or a press wakes it immediately; actual playback
+wakes it and resumes the tempo animation. Host-offline status is still shown
+on a connection fault. The host's MIDI messaging and clock worker are unchanged.
+
+All 26 hardware-free tests passed, including wake policy, stop/start envelope,
+resting membrane brightness and radius, and existing routing regressions.
+
+Install:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-idle.sh | bash -s -- FETCH_HEAD
+```
+
+Rollback:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-idle.sh | bash -s -- rollback
 ```

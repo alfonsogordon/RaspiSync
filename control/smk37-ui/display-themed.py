@@ -151,23 +151,30 @@ def fluid_colours(active,primary,secondary,colour):
     grad=np.rint(np.linspace(a,b,256,dtype=np.float32)).astype(np.uint8)
     return grad[LIQ_GRAD],a,b
 
-def liquid_field(morph,colour,step=-1,downbeat=False,cue=0,menu=False):
+def liquid_field(morph,colour,step=-1,downbeat=False,cue=0,menu=False,energy=None):
     # Signed cue: positive inward shock, negative outward/back pulse.
     morph=morph%MORPH_PHASES
     phase=max(0,step)/(RING_STEPS-1)
     surge=math.exp(-phase*4.5) if downbeat and step>=0 else 0
     shock=max(-1.,min(1.,cue/8))
     shape=fluid_shape(morph)
-    radius=104+(.49 if menu else .88)*shape
-    if step>=0 and not menu:
-        radius=radius-.88*beat_ripple(step)
-        if surge: radius=radius-surge*(11+4*np.sin(LIQ_THETA*4+morph*math.tau/MORPH_PHASES))
-    elif not menu:
-        radius=radius-(1.4+1.4*math.sin(morph*math.tau/MORPH_PHASES))
+    if menu:
+        radius=104+.49*shape
+        brightness=.82
+    else:
+        # At rest the membrane retreats to a thin, dim outer rim. Keep
+        # the first beat strong even during the short playback fade-in.
+        if energy is None: energy=float(step>=0)
+        energy=max(max(0.,min(1.,energy)),.70*surge)
+        radius=112-8*energy+(.20+.68*energy)*shape
+        brightness=.22+.72*energy
+        if step>=0:
+            radius=radius-.88*beat_ripple(step)
+            if surge: radius=radius-surge*(11+4*np.sin(LIQ_THETA*4+morph*math.tau/MORPH_PHASES))
     if shock: radius=radius-shock*(9+3*np.sin(LIQ_THETA*4-morph*math.tau/MORPH_PHASES))
     distance=np.clip(np.rint(LIQ_RADIUS-radius[LIQ_ANGLE]).astype(np.int16)+64,0,128)
     light=LIQ_GLOW[distance]*LIQ_EDGE
-    light=np.minimum(light*(.82 if menu else .94)*(1+.43*surge+.38*abs(shock)),1)
+    light=np.minimum(light*brightness*(1+.43*surge+.38*abs(shock)),1)
     grad,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
     # C-backed lookup, one small RGB intermediate and one upscale per frame.
     rgb=(grad*light[:,:,None]).astype(np.uint8)
@@ -262,9 +269,10 @@ def crt_dashboard(label,route,playing,beat_index,offline,error,keyboard=None,lay
                  (255,145,112) if offline or error else (156,175,183),120)
     return im
 
-def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None,morph=0,colour=0,cue=0):
+def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,layer=None,target=None,morph=0,colour=0,cue=0,energy=None):
     label=str(round(bpm)) if bpm is not None else '--'
-    im=liquid_field(morph,colour,step,playing and beat_index==0,cue)
+    step=step if playing else -1
+    im=liquid_field(morph,colour,step,playing and beat_index==0,cue,energy=energy)
     _,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
     phase=max(0,step)/(RING_STEPS-1)
     bounce=round(4*math.exp(-phase*4.5)) if playing and beat_index==0 else 0
@@ -300,6 +308,39 @@ IDLE_FPS = 20
 IDLE_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',15)
 IDLE_MESSAGES = ('NICE BPM','SEND BISCUITS','DO NOT BLINK','STEALING WIFI',
                  'FEED ME RAM','TRUST ME','NOT A VIRUS','I SEE YOU')
+
+class MembraneActivity:
+    """Smooth attack/release on transport changes, never tied to MIDI notes."""
+    def __init__(self):
+        self.start=self.target=self.at=0.
+
+    def sample(self,now):
+        duration=.18 if self.target else .55
+        t=max(0.,min(1.,(now-self.at)/duration))
+        weight=t*t*(3-2*t)
+        return self.start+(self.target-self.start)*weight
+
+    def level(self,playing,now):
+        target=float(bool(playing))
+        if target!=self.target:
+            self.start,self.target,self.at=self.sample(now),target,now
+        # Quantize very fine brightness levels for the frame cache key.
+        return round(self.sample(now)*24)/24
+
+class IdleWake:
+    """Only transport, the physical encoder, or a host fault wake the screen."""
+    def __init__(self,now):
+        self.last_activity=now
+
+    def observe(self,kind,was_playing,playing,now):
+        if kind in ('playing','start','continue','stop') and was_playing!=playing:
+            self.last_activity=now
+
+    def idle(self,now,playing,menu_open,last_interaction,offline,enabled):
+        self.last_activity=max(self.last_activity,last_interaction)
+        if playing or menu_open or offline:
+            self.last_activity=now
+        return enabled and not (playing or menu_open or offline) and now-self.last_activity>=IDLE_AFTER
 
 class IdleFace:
     def __init__(self):
@@ -485,6 +526,7 @@ class EncoderControl:
         self.events = queue.Queue()
         self.view = (False, 0, {}, '', 0.0)
         self.visual_event = (0.0, 0, 0)
+        self.last_interaction = 0.0
         self.token = None
         self.stop = threading.Event()
         self.encoder = self.button = None
@@ -494,9 +536,9 @@ class EncoderControl:
             self.encoder = RotaryEncoder(17, 27, max_steps=0)
             self.button = Button(18, pull_up=True, bounce_time=.06,
                                  hold_time=EncoderPress.HOLD_TIME, hold_repeat=False)
-            self.encoder.when_rotated_clockwise = lambda: self.events.put(1)
-            self.encoder.when_rotated_counter_clockwise = lambda: self.events.put(-1)
-            self.press_gesture = EncoderPress(self.events.put)
+            self.encoder.when_rotated_clockwise = lambda: self.enqueue(1)
+            self.encoder.when_rotated_counter_clockwise = lambda: self.enqueue(-1)
+            self.press_gesture = EncoderPress(self.enqueue)
             self.button.when_pressed = self.press_gesture.pressed
             self.button.when_held = self.press_gesture.held
             self.button.when_released = self.press_gesture.released
@@ -506,6 +548,11 @@ class EncoderControl:
         except Exception as exc:
             print('Encoder unavailable:', exc, flush=True)
             self.close()
+
+    def enqueue(self,event):
+        # Timestamp physical action before a possibly slow host request.
+        self.last_interaction=time.monotonic()
+        self.events.put(event)
 
     def request(self, path, data=None, retry=True):
         url = 'http://127.0.0.1:' + os.getenv('HOSTPI_WEB_PORT','8765') + path
@@ -891,7 +938,8 @@ try:
     previous = None
     next_frame = time.monotonic()
     idle_start = next_frame
-    last_activity = idle_start
+    idle_wake = IdleWake(idle_start)
+    membrane = MembraneActivity()
     idle_face = IdleFace()
     play_face = IdleFace()
     play_until=0.0
@@ -913,37 +961,28 @@ try:
                 kind, value = json.loads(sock.recv(1024))
             except BlockingIOError:
                 break
+            was_playing=playing
             if kind == 'bpm' and 20 <= value <= 400:
-                if bpm != value:
-                    last_activity = now
                 bpm = value
                 last_state = now
             elif kind == 'route':
                 new_route = value if value in ('black','white','smk37') else None
-                if new_route != route:
-                    last_activity = now
                 route = new_route
             elif kind == 'keyboard_ui' and isinstance(value,dict):
                 new_ui = (value.get('keyboard'),value.get('mixer_layer'),value.get('target'))
-                if new_ui != (keyboard,layer,target):
-                    last_activity = now
                 keyboard,layer,target = new_ui
             elif kind == 'activity':
-                last_activity = now
+                pass  # Notes, expression and mixer changes must NOT wake idle.
             elif kind == 'playing':
-                if bool(value) != playing:
-                    last_activity = now
                 if value and not playing:
                     ticks = 0
                     beat = None
                 playing = value
             elif kind in ('start','continue'):
-                last_activity = now
                 playing = True
                 ticks = 0
                 beat = value
             elif kind == 'stop':
-                last_activity = now
                 playing = False
             elif kind == 'clock':
                 last_clock = now
@@ -951,6 +990,7 @@ try:
                     if ticks % 24 == 0:
                         beat = value
                     ticks += 1
+            idle_wake.observe(kind,was_playing,playing,now)
         if now>=theme_poll:
             theme_poll=now+1
             if refresh_theme():
@@ -961,7 +1001,8 @@ try:
         visual_event=encoder.visual_event
         morph=fluid_clock(now); colour=colour_clock(now); cue=pulse_cue(visual_event,now)
         if menu_view[0]:
-            last_activity = now
+            membrane.level(playing,now)
+            idle_wake.idle(now,playing,True,encoder.last_interaction,False,PROFILE['idle_face'])
             idle_face.reset()
             menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3], menu_view[2].get('_fx_menu'))
             frame = menu_frame(menu_view,motion,now,visual_event[2] if now-visual_event[0]<.4 else 0)
@@ -980,9 +1021,8 @@ try:
             route = None
             keyboard = layer = target = None
             playing = False
-        if playing or now < menu_view[4] or offline:
-            last_activity = now
-        if PROFILE['idle_face'] and not playing and not offline and now-last_activity >= IDLE_AFTER:
+        energy=membrane.level(playing,now)
+        if idle_wake.idle(now,playing,False,encoder.last_interaction,offline,PROFILE['idle_face']):
             idle_state = ('idle',bpm,route,idle_face.state(now),keyboard,layer,target)
             if idle_state != previous:
                 show(render_idle(bpm,route,*idle_state[3:]))
@@ -1014,9 +1054,9 @@ try:
             if now<play_until: face=play_face.state(now)
         else:
             play_until=play_next=0
-        key=(state,morph,colour,cue,face)
+        key=(state,morph,colour,cue,face,energy)
         if key != previous:
-            im = render_crt(*state,morph=morph,colour=colour,cue=cue)
+            im = render_crt(*state,morph=morph,colour=colour,cue=cue,energy=energy)
             if face is not None:
                 im=im.copy()
                 box=(84,17,156,47)

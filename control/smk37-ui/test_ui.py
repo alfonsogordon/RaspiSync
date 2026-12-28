@@ -181,6 +181,46 @@ class TestDisplay(unittest.TestCase):
                     before=namespace['render_crt'](*args,morph=20,colour=40).tobytes()
                     namespace['PROFILE'].update(scan_strength=5,scan_speed=5)
                     self.assertEqual(before,namespace['render_crt'](*args,morph=20,colour=40).tobytes())
+                    # Notes/expression, mixer changes, heartbeat, route and tempo
+                    # updates must never restart an idle countdown.
+                    wake=namespace['IdleWake'](0)
+                    for now,kind in enumerate(('activity','keyboard_ui','route','bpm','clock','playing'),25):
+                        wake.observe(kind,False,False,now)
+                    self.assertTrue(wake.idle(30,False,False,0,False,True))
+                    for kind in ('activity','keyboard_ui','route','bpm','clock','playing'):
+                        wake.observe(kind,False,False,35)
+                        self.assertTrue(wake.idle(35,False,False,0,False,True))
+                    wake.observe('start',False,True,36)
+                    self.assertFalse(wake.idle(36,True,False,0,False,True))
+                    wake.observe('stop',True,False,45)
+                    self.assertFalse(wake.idle(74.9,False,False,0,False,True))
+                    self.assertTrue(wake.idle(75,False,False,0,False,True))
+                    self.assertFalse(wake.idle(76,False,False,76,False,True))
+                    self.assertTrue(wake.idle(106,False,False,76,False,True))
+                    self.assertFalse(wake.idle(107,False,True,76,False,True))
+                    self.assertFalse(wake.idle(108,False,False,76,True,True))
+                    # Transport envelope attacks quickly and releases gradually;
+                    # resting membrane is substantially dimmer and further out.
+                    envelope=namespace['MembraneActivity']()
+                    self.assertEqual(envelope.level(False,0),0)
+                    self.assertEqual(envelope.level(True,1),0)
+                    self.assertTrue(0<envelope.level(True,1.09)<1)
+                    self.assertEqual(envelope.level(True,1.2),1)
+                    self.assertEqual(envelope.level(False,2),1)
+                    self.assertTrue(0<envelope.level(False,2.25)<1)
+                    self.assertEqual(envelope.level(False,2.6),0)
+                    field=namespace['liquid_field']
+                    rest=np.asarray(field(10,20,energy=0)).astype(float).sum(axis=2)
+                    full=np.asarray(field(10,20,energy=1)).astype(float).sum(axis=2)
+                    self.assertLess(rest.sum(),full.sum()*.4)
+                    y,x=np.mgrid[:240,:240]
+                    radius=np.hypot(x-119.5,y-119.5)
+                    self.assertGreater((rest*radius).sum()/rest.sum(),(full*radius).sum()/full.sum())
+                    # Stopped dashboards cannot accidentally render a beat.
+                    stopped=(124,'black',False,0)
+                    rest_a=namespace['render_crt'](*stopped,0,False,False,morph=20,colour=40)
+                    rest_b=namespace['render_crt'](*stopped,20,False,False,morph=20,colour=40)
+                    self.assertEqual(rest_a.tobytes(),rest_b.tobytes())
                     # Organic shape, travelling wave, stronger beat one, and interaction pulses.
                     field=namespace['liquid_field']
                     self.assertFalse(np.array_equal(field(10,20,4),field(55,20,4)))
