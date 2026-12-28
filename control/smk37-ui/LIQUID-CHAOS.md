@@ -42,11 +42,13 @@ PYTHONPATH=/opt/raspisync-display nice -n 19 python3 /tmp/benchmark-liquid.py /o
 During normal playback the existing display FPS logger is still available:
 `journalctl -u raspisync-display -n 80 --no-pager | grep 'Display FPS'`.
 
-## Install
+## Original Liquid installation (superseded)
+
+The original installer and rollback commands below refer to commit `e37c93bbae7f18b6c35217d88ede7c34812e4718`. For subsequent releases use the new installer below.
 
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
-git show FETCH_HEAD:control/smk37-ui/install-liquid-chaos.sh | bash -s -- FETCH_HEAD
+git show e37c93bbae7f18b6c35217d88ede7c34812e4718:control/smk37-ui/install-liquid-chaos.sh | bash -s -- e37c93bbae7f18b6c35217d88ede7c34812e4718
 ```
 
 The installer accepts the verified overhaul, themed-wheel, cleanup and original
@@ -63,3 +65,40 @@ git show FETCH_HEAD:control/smk37-ui/install-liquid-chaos.sh | bash -s -- rollba
 ```
 
 Only the display file is restored. No firmware flash or main merge.
+
+
+## Liquid Fast (scanlines removed)
+
+- Removed the static scanline mask, moving display beam and the idle scan-beam
+  event. Other Chaos animations remain. The saved scanline settings are retained
+  for rollback but ignored by the display and hidden from the physical menu.
+- Cached expanded palette gradients (bounded at about 8.3 MB), cached menu
+  caption glyphs, skipped inactive ripple calculations, and reused RGB565
+  conversion buffers. Stopped dashboard updates can reach 30 Hz; playing/menu
+  ceiling stays 40 Hz. Idle frames redraw only when the visual state changes.
+- No service priority, SPI speed, clock, routing, web or hotspot changes.
+
+Local x86_64 benchmark with actual display composition and packing, mocked
+GPIO/SPI (not measured Pi FPS):
+
+| Version | Dashboard mean / p95 ms | Menu mean / p95 ms |
+| --- | ---: | ---: |
+| Original Liquid | 1.93 / 2.47 | 2.40 / 3.49 |
+| Liquid Fast | 1.45 / 2.25 | 1.22 / 1.87 |
+
+All 26 automated tests passed, including bit-exact RGB565 verification.
+
+Install:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-fast.sh | bash -s -- FETCH_HEAD
+```
+
+Roll back to the exact previously installed display (separate backup from
+the original Liquid installer):
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-fast.sh | bash -s -- rollback
+```

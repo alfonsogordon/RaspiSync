@@ -167,6 +167,19 @@ class TestDisplay(unittest.TestCase):
                     self.assertEqual(dict(offsets(5,0))[4],-1)
                     self.assertEqual(dict(offsets(5,38))[0],.25)
                     self.assertEqual(len(dict(offsets(3,1))),3)
+                    # Scan settings are now inert and fallback RGB565 is bit-exact.
+                    pack=namespace['pack_pixels']
+                    from PIL import Image
+                    namespace['fast_pack']=False
+                    pixels=np.random.default_rng(7).integers(0,256,(240,240,3),dtype=np.uint8)
+                    expected=(namespace['RED565'][pixels[:,:,0]] |
+                              namespace['GREEN565'][pixels[:,:,1]] |
+                              namespace['BLUE565'][pixels[:,:,2]]).astype('>u2').tobytes()
+                    self.assertEqual(pack(Image.fromarray(pixels)),expected)
+                    args=(124,'black',True,0,8,False,False,'SMK37','FX','black')
+                    before=namespace['render_crt'](*args,morph=20,colour=40).tobytes()
+                    namespace['PROFILE'].update(scan_strength=5,scan_speed=5)
+                    self.assertEqual(before,namespace['render_crt'](*args,morph=20,colour=40).tobytes())
                     # Organic shape, travelling wave, stronger beat one, and interaction pulses.
                     field=namespace['liquid_field']
                     self.assertFalse(np.array_equal(field(10,20,4),field(55,20,4)))

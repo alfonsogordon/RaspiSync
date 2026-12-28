@@ -4,6 +4,10 @@ from pathlib import Path
 class Dev:
  def __init__(self,*a):pass
  def open(self,*a):pass
+ def on(self):pass
+ def off(self):pass
+ def writebytes(self,*a):pass
+ def writebytes2(self,*a):pass
 sys.modules.update(spidev=types.SimpleNamespace(SpiDev=Dev),gpiozero=types.SimpleNamespace(OutputDevice=Dev))
 def load(path):
  n={};exec(compile(Path(path).read_text().split('# Warm only the static ring frames')[0],path,'exec'),n);return n
@@ -18,9 +22,8 @@ def measure(n,new,menu):
   else:
    kwargs=dict(morph=i%512,colour=i%192) if new else {}
    im=n['render_crt'](124,'black',True,(i//32)%4,i%32,False,False,'SMK37','FX','black',**kwargs)
-  # Native conversion from show(), with no SPI writes.
-  rgb=n['np'].asarray(im)
-  (n['RED565'][rgb[:,:,0]] | n['GREEN565'][rgb[:,:,1]] | n['BLUE565'][rgb[:,:,2]]).astype('>u2',copy=False).tobytes()
+  # Actual packing and scan/composition path, but GPIO/SPI are mocked.
+  n['show'](im)
   if i>=20:samples.append((time.perf_counter()-t)*1000)
  return round(statistics.mean(samples),2),round(sorted(samples)[379],2)
 print(platform.machine(),platform.processor())

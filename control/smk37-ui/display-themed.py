@@ -27,34 +27,15 @@ RED565=(LUT&248)<<8
 GREEN565=(LUT&252)<<3
 BLUE565=LUT>>3
 
-# CRT_CHAOS_V3
 from functools import lru_cache
 
-def scan_phase(now):
-    return int(now * (5 + PROFILE["scan_speed"] * 5)) % 64
-
-@lru_cache(maxsize=1)
-def scan_overlay():
-    # Only 17 rows of beam pixels are needed, regardless of position.
-    im=Image.new("RGB",(240,17))
-    d=ImageDraw.Draw(im)
-    colour=ImageColor.getrgb(PROFILE["primary"])
-    for row in range(17):
-        strength=int((8+5*PROFILE["scan_strength"])*(1-abs(row-8)/9))
-        d.line((0,row,239,row),fill=tuple(strength*c//255 for c in colour))
-    return im
-
 fast_pack = None
+# Reuse the 16-bit wire buffer and one 8-bit scratch plane. The display has
+# only one render thread; the encoder and host never access these buffers.
+WIRE565=np.empty((240,240,2),dtype=np.uint8)
+PACK_TMP=np.empty((240,240),dtype=np.uint8)
 
-# PERF_V1: Pillow packs RGB565 in native C; only composite the moving beam rows.
-def show(im):
-    phase = scan_phase(time.monotonic())
-    y = phase * 4 - 8
-    top, bottom = max(0,y-8), min(240,y+9)
-    if top < bottom:
-        im = im.copy()
-        box = (0,top,240,bottom)
-        im.paste(ImageChops.add(im.crop(box),scan_overlay().crop((0,top-(y-8),240,bottom-(y-8)))),box)
+def pack_pixels(im):
     # Pillow's BGR;16 raw mode is little-endian RGB565.
     # Swap bytes for the GC9A01 wire format.
     global fast_pack
@@ -70,15 +51,26 @@ def show(im):
         raw = im.tobytes('raw','BGR;16')
         pixels = np.frombuffer(raw,dtype='<u2').byteswap().tobytes()
     else:
-        rgb = np.asarray(im)
-        pixels = (RED565[rgb[:,:,0]] | GREEN565[rgb[:,:,1]] | BLUE565[rgb[:,:,2]]).astype('>u2',copy=False).tobytes()
+        rgb=np.asarray(im)
+        hi,lo=WIRE565[:,:,0],WIRE565[:,:,1]
+        np.bitwise_and(rgb[:,:,0],248,out=hi)
+        np.right_shift(rgb[:,:,1],5,out=PACK_TMP)
+        np.bitwise_or(hi,PACK_TMP,out=hi)
+        np.left_shift(rgb[:,:,1],3,out=lo)
+        np.bitwise_and(lo,224,out=lo)
+        np.right_shift(rgb[:,:,2],3,out=PACK_TMP)
+        np.bitwise_or(lo,PACK_TMP,out=lo)
+        pixels=WIRE565.tobytes()
+    return pixels
+
+def show(im):
+    pixels=pack_pixels(im)
     cmd(0x2a, [0,0,0,239])
     cmd(0x2b, [0,0,0,239])
     cmd(0x2c)
     dc.on()
     spi.writebytes2(pixels)
 
-from functools import lru_cache
 from PIL import ImageChops
 
 FRAME_INTERVAL = 1/40
@@ -88,22 +80,15 @@ FONT_PATH = '/usr/share/fonts/truetype/dejavu/'
 LABEL_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',12)
 ROUTE_FONT = ImageFont.truetype(FONT_PATH+'DejaVuSansMono-Bold.ttf',17)
 
-def scan_mask():
-    row = Image.new("RGB",(1,240))
-    row.putdata([(255-25*PROFILE["scan_strength"],)*3 if y%3==0 else (255,)*3 for y in range(240)])
-    return row.resize((240,240), getattr(Image,"Resampling",Image).NEAREST)
-SCAN_MASK = scan_mask()
-
 def refresh_theme():
-    global THEMES, PROFILE, SCAN_MASK
+    global THEMES, PROFILE
     new=fx.read()
     if new==THEMES: return False
     active=new["active"]; profile=new["profiles"][active]
     changed=active!=THEMES["active"] or profile!=PROFILE
     THEMES=new; PROFILE=profile
     if not changed: return False
-    SCAN_MASK=scan_mask()
-    for render in (scan_overlay,fluid_colours,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
+    for render in (fluid_colours,crt_dashboard,crt_ring,face_art,render_idle,idle_background,eye_sprite,play_sprite):
         render.cache_clear()
     return True
 CYAN=(110,237,255)
@@ -164,7 +149,7 @@ def fluid_colours(active,primary,secondary,colour):
         a,b=mix_colour(a,b,.28*f),mix_colour(b,a,.30*f)
     # Build a smooth 256-entry diagonal gradient; palette changes are cached.
     grad=np.rint(np.linspace(a,b,256,dtype=np.float32)).astype(np.uint8)
-    return grad,a,b
+    return grad[LIQ_GRAD],a,b
 
 def liquid_field(morph,colour,step=-1,downbeat=False,cue=0,menu=False):
     # Signed cue: positive inward shock, negative outward/back pulse.
@@ -175,16 +160,17 @@ def liquid_field(morph,colour,step=-1,downbeat=False,cue=0,menu=False):
     shape=fluid_shape(morph)
     radius=104+(.49 if menu else .88)*shape
     if step>=0 and not menu:
-        radius=radius-.88*beat_ripple(step)-surge*(11+4*np.sin(LIQ_THETA*4+morph*math.tau/MORPH_PHASES))
+        radius=radius-.88*beat_ripple(step)
+        if surge: radius=radius-surge*(11+4*np.sin(LIQ_THETA*4+morph*math.tau/MORPH_PHASES))
     elif not menu:
         radius=radius-(1.4+1.4*math.sin(morph*math.tau/MORPH_PHASES))
-    radius=radius-shock*(9+3*np.sin(LIQ_THETA*4-morph*math.tau/MORPH_PHASES))
+    if shock: radius=radius-shock*(9+3*np.sin(LIQ_THETA*4-morph*math.tau/MORPH_PHASES))
     distance=np.clip(np.rint(LIQ_RADIUS-radius[LIQ_ANGLE]).astype(np.int16)+64,0,128)
     light=LIQ_GLOW[distance]*LIQ_EDGE
     light=np.minimum(light*(.82 if menu else .94)*(1+.43*surge+.38*abs(shock)),1)
     grad,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
     # C-backed lookup, one small RGB intermediate and one upscale per frame.
-    rgb=(grad[LIQ_GRAD]*light[:,:,None]).astype(np.uint8)
+    rgb=(grad*light[:,:,None]).astype(np.uint8)
     return Image.fromarray(rgb,'RGB').resize((240,240),RESAMPLE.BILINEAR)
 
 # These custom round-ended paths match the approved Liquid numeral concept.
@@ -286,7 +272,7 @@ def render_crt(bpm,route,playing,beat_index,step,offline,error,keyboard=None,lay
     im.paste(mix_colour((0,0,0),b,.52),(34,72,206,150),glow)
     im.paste((240,255,251),(34,72,206,150),digit)
     im=ImageChops.add(im,crt_dashboard(label,route,playing,beat_index,offline,error,keyboard,layer,target))
-    return ImageChops.multiply(im,SCAN_MASK)
+    return im
 
 @lru_cache(maxsize=1)
 def crt_ring(step, accent=False):
@@ -341,7 +327,7 @@ class IdleFace:
         if not PROFILE['glitch_rate']:
             self.event='normal'
         if PROFILE['glitch_rate'] and self.event == 'normal' and now >= self.next_event:
-            self.event = self.rng.choice(('evil','glitch','glitch','look','code','rain','scope','corrupt','scan','split','tear','noise','blink'))
+            self.event = self.rng.choice(('evil','glitch','glitch','look','code','rain','scope','corrupt','split','tear','noise','blink'))
             self.event_start = now
             self.event_end = now + (.34 if self.event=='blink' else self.rng.uniform(.55,1.7))
             self.message = self.rng.choice(IDLE_MESSAGES) if self.event=='message' else ''
@@ -419,15 +405,13 @@ def face_art(event,look,step,frame):
             im.paste(strip,(50+shift,y))
             if event in ("noise","split"):
                 x=rng.randrange(40,170); d.line((x,y,x+rng.randrange(5,30),y),fill=rng.choice(colours))
-    if event=="scan":
-        y=78+frame*6; d.line((53,y,187,y),fill=colours[0],width=2)
     return im
 
 @lru_cache(maxsize=96)
 def play_sprite(face):
     # Tiny overlay above BPM label; never covers BPM / beat / routing.
     event,look,step,frame=face
-    if event not in ("glitch","tear","split","noise","scan","evil","blink"):
+    if event not in ("glitch","tear","split","noise","evil","blink"):
         event="normal"
     return face_art(event,look,step,frame).crop((30,78,210,153)).resize((72,30),getattr(Image,"Resampling",Image).BILINEAR)
 
@@ -444,7 +428,7 @@ def render_idle(bpm,route,face,keyboard=None,layer=None,target=None):
     destination=friendly_route(route,target)
     fit_text(d,destination,(120,184),wheel_font(17,True),ImageColor.getrgb(PROFILE['secondary']),166)
     fit_text(d,keyboard_status(keyboard,layer),(120,203),wheel_font(10,True),AMBER if layer=='CUTOFF' else ImageColor.getrgb(PROFILE['primary']),140)
-    return ImageChops.multiply(im,SCAN_MASK)
+    return im
 
 # Physical encoder: BCM 17/27 (A/B), BCM 18 (push), active-low.
 # Keep GPIO callbacks and HTTP requests off the SPI rendering thread.
@@ -592,6 +576,7 @@ class EncoderControl:
                         error=''
                     elif self.OPTIONS[selected] == 'themes':
                         theme_menu=fx.ThemeMenu()
+                        theme_menu.KEYS=tuple(k for k in theme_menu.KEYS if k not in ('scan_strength','scan_speed'))
                         error=''
                     elif self.OPTIONS[selected] == 'back':
                         opened = False
@@ -739,6 +724,16 @@ def radial_text(label,value,offset_q):
     mask=mask.crop(box).rotate(-offset*15,RESAMPLE.BICUBIC,expand=True)
     return mask,mask.filter(ImageFilter.GaussianBlur(3))
 
+@lru_cache(maxsize=96)
+def menu_caption(text,font,width):
+    mask=Image.new('L',(width,22))
+    fit_text(ImageDraw.Draw(mask),text,(width//2,11),font,255,width)
+    return mask
+
+def paste_caption(im,text,y,font,colour,width):
+    mask=menu_caption(text,font,width)
+    im.paste(colour,(120-width//2,y-11),mask)
+
 def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=False,active=None,morph=0,colour=0,cue=0):
     im=liquid_field(morph,colour,cue=cue,menu=True)
     _,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
@@ -764,11 +759,11 @@ def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=F
         if n==active and dist<1.5:
             dot_x=min(209,round(x+mask.width/2+3))
             d.ellipse((dot_x-2,round(y)-2,dot_x+2,round(y)+2),fill=b)
-    fit_text(d,header,(120,40),wheel_font(10,True),(180,200,209),142)
-    fit_text(d,error or ('TURN · PRESS DONE' if editing else hint),(120,192),MENU_SMALL,
-             (255,145,125) if error else (174,197,203),162)
-    fit_text(d,'HOLD: BACK',(120,205),MENU_RING_FONT,(145,166,174),112)
-    return ImageChops.multiply(im,SCAN_MASK)
+    paste_caption(im,header,40,wheel_font(10,True),(180,200,209),142)
+    paste_caption(im,error or ('TURN · PRESS DONE' if editing else hint),192,MENU_SMALL,
+                  (255,145,125) if error else (174,197,203),162)
+    paste_caption(im,'HOLD: BACK',205,MENU_RING_FONT,(145,166,174),112)
+    return im
 
 def theme_menu_image(menu,error,primary,frame=None,morph=0,colour=0,cue=0):
     index,edit,rows=menu
@@ -870,7 +865,7 @@ try:
         if now < next_frame:
             time.sleep(next_frame-now)
             now=time.monotonic()
-        next_frame=max(next_frame+(FRAME_INTERVAL if playing or encoder.view[0] else .05),now+.002)
+        next_frame=max(next_frame+(FRAME_INTERVAL if playing or encoder.view[0] else 1/30),now+.002)
         while True:
             try:
                 kind, value = json.loads(sock.recv(1024))
@@ -928,7 +923,7 @@ try:
             idle_face.reset()
             menu_state = ('menu', menu_view[1], menu_view[2].get('target'), menu_view[2].get('route'), menu_view[2].get('keyboard'), EncoderControl.visible_indices(menu_view[2]), menu_view[3], menu_view[2].get('_fx_menu'))
             frame = menu_frame(menu_view,motion,now,visual_event[2] if now-visual_event[0]<.4 else 0)
-            menu_key=(menu_state,frame,morph,colour,cue,scan_phase(now))
+            menu_key=(menu_state,frame,morph,colour,cue)
             if menu_key != previous:
                 show(encoder_menu(menu_view,frame,morph,colour,cue))
                 previous=menu_key
@@ -947,9 +942,9 @@ try:
             last_activity = now
         if PROFILE['idle_face'] and not playing and not offline and now-last_activity >= IDLE_AFTER:
             idle_state = ('idle',bpm,route,idle_face.state(now),keyboard,layer,target)
-            if (idle_state, scan_phase(now)) != previous:
+            if idle_state != previous:
                 show(render_idle(bpm,route,*idle_state[3:]))
-                previous = (idle_state, scan_phase(now))
+                previous = idle_state
             fps_start=now
             fps_count=0
             continue
@@ -977,7 +972,7 @@ try:
             if now<play_until: face=play_face.state(now)
         else:
             play_until=play_next=0
-        key=(state,morph,colour,cue,scan_phase(now),face)
+        key=(state,morph,colour,cue,face)
         if key != previous:
             im = render_crt(*state,morph=morph,colour=colour,cue=cue)
             if face is not None:
