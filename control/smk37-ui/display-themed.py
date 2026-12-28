@@ -653,32 +653,42 @@ def wheel_font(size, bold=False):
 def mix_colour(a,b,t):
     return tuple(round(x+(y-x)*t) for x,y in zip(a,b))
 
-MENU_STEPS=8
+MENU_STEPS=24
+MENU_OMEGA=22.0
 
 class MenuMotion:
-    """Time-based, wraparound easing; retain current position when retargeting."""
+    """Time-based critically damped wheel; retarget with continuous velocity."""
     def __init__(self):
         self.key=None
-        self.start=self.end=self.at=0.0
+        self.start=self.end=self.at=self.velocity=0.0
+
+    def sample(self,now):
+        t=max(0.,now-self.at)
+        d=self.start-self.end
+        k=self.velocity+MENU_OMEGA*d
+        decay=math.exp(-MENU_OMEGA*t)
+        pos=self.end+(d+k*t)*decay
+        velocity=(self.velocity-MENU_OMEGA*k*t)*decay
+        if abs(pos-self.end)<1/(2*MENU_STEPS) and abs(velocity)<.25:
+            return self.end,0.
+        return pos,velocity
 
     def position(self,now):
-        t=min(1.,max(0.,(now-self.at)/.23))
-        return self.start+(self.end-self.start)*(1-(1-t)**3)
+        return self.sample(now)[0]
 
     def frame(self,key,index,count,now,direction=0):
         if key!=self.key:
             self.key=key
             self.start=self.end=float(index)
             self.at=now
+            self.velocity=0.
         elif round(self.end)%count!=index:
-            current=self.position(now)
-            # Pick the requested wrap direction when an actual encoder detent
-            # is available; otherwise choose the shortest arc (hotplug refresh).
+            current,velocity=self.sample(now)
             old=round(self.end)
             delta=(index-old)%count
-            if direction<0: delta=delta-count
+            if direction<0: delta-=count
             elif not direction and delta>count/2: delta-=count
-            self.start,self.end,self.at=current,float(old+delta),now
+            self.start,self.end,self.at,self.velocity=current,float(old+delta),now,velocity
         return round(self.position(now)*MENU_STEPS)%(count*MENU_STEPS)
 
     def reset(self):
@@ -699,30 +709,72 @@ def fit_text(d,text,xy,font,colour,width,anchor='mm'):
 
 def wheel_offsets(count,frame):
     position=frame/MENU_STEPS
-    return tuple((n,(n-position+count/2)%count-count/2) for n in range(count))
+    # Reverse the SCREEN motion only: next encoder item enters from above.
+    return tuple((n,(position-n+count/2)%count-count/2) for n in range(count))
 
-@lru_cache(maxsize=192)
+@lru_cache(maxsize=128)
+def base_wheel_text(text,size,bold,width):
+    mask=Image.new('L',(178,32))
+    font=wheel_font(size,bold)
+    while size>11 and font.getlength(text)>width:
+        size-=1; font=wheel_font(size,bold)
+    fit_text(ImageDraw.Draw(mask),text,(89,16),font,255,width)
+    return mask
+
+@lru_cache(maxsize=512)
 def radial_text(label,value,offset_q):
     offset=offset_q/MENU_STEPS
     dist=abs(offset)
-    focus=max(0,1-dist)
-    size=max(11,round(21-6*dist))
-    mask=Image.new('L',(178,48)); d=ImageDraw.Draw(mask)
-    font=wheel_font(size,focus>.45)
-    width=166 if dist<.5 else max(90,round(166-20*dist))
-    while size>11 and d.textlength(label,font=font)>width:
-        size-=1; font=wheel_font(size,focus>.45)
-    if value and dist<.55:
-        fit_text(d,label,(89,16),font,255,width)
-        fit_text(d,value,(89,34),wheel_font(12,True),255,width)
-    else:
-        fit_text(d,label,(89,24),font,255,width)
+    # Rasterize each string once; scale the same glyphs continuously instead
+    # of switching font sizes and weights while the wheel is moving.
+    focus=max(0.,1-dist)
+    reveal=max(0.,min(1.,(focus-.22)/.78)) if value else 0.
+    scale=max(.52,1-.27*dist)
+    mask=Image.new('L',(178,48))
+    base=base_wheel_text(label,21,True,166)
+    mask.paste(base,(0,round(8-8*reveal)))
+    if reveal:
+        val=base_wheel_text(value,12,True,166)
+        val=val.point([round(i*reveal) for i in range(256)])
+        layer=Image.new('L',mask.size)
+        layer.paste(val,(0,18))
+        mask=ImageChops.lighter(mask,layer)
+    # Keep a symmetric crop around the original centre (consistent pivot).
     box=mask.getbbox()
-    if box is None: return mask,mask
-    # Retain a small margin for the luminous selected label.
-    box=(max(0,box[0]-12),max(0,box[1]-8),min(178,box[2]+12),min(48,box[3]+8))
-    mask=mask.crop(box).rotate(-offset*15,RESAMPLE.BICUBIC,expand=True)
-    return mask,mask.filter(ImageFilter.GaussianBlur(3))
+    if box is None: return mask,None
+    halfw=min(89,max(89-box[0],box[2]-89)+10)
+    mask=mask.crop((89-halfw,0,89+halfw,48))
+    if scale!=1:
+        mask=mask.resize((max(1,round(mask.width*scale)),max(1,round(mask.height*scale))),RESAMPLE.BILINEAR)
+    if offset_q:
+        mask=mask.rotate(-offset*15,RESAMPLE.BICUBIC,expand=True)
+    # Fade completely at the far edge; no popping during short-list wraps.
+    opacity=max(0.,min(1.,(1.85-dist)/.8))
+    if opacity<1: mask=mask.point([round(i*opacity) for i in range(256)])
+    return mask,mask.filter(ImageFilter.GaussianBlur(3)) if focus>.15 else None
+
+@lru_cache(maxsize=128)
+def wheel_layout(rows,frame):
+    count=len(rows)
+    offsets=[]
+    for n,offset in wheel_offsets(count,frame):
+        # On a short wheel an item may leave one edge while entering the
+        # other. Render both wrapped copies near the edge with alpha falloff.
+        for wrapped in (offset,offset-count,offset+count):
+            if abs(wrapped)<1.85: offsets.append((n,wrapped))
+    plan=[]
+    for n,offset in sorted(offsets,key=lambda row:-abs(row[1])):
+        dist=abs(offset)
+        _,label,value=rows[n]
+        angle=offset*.52
+        x=120+(math.cos(angle)-1)*103
+        y=120+math.sin(angle)*76
+        mask,glow=radial_text(label,value,round(offset*MENU_STEPS))
+        xy=(round(x-mask.width/2),round(y-mask.height/2))
+        focus=max(0.,1-dist)
+        fade=max(.12,1-dist*.43)
+        plan.append((n,dist,x,y,mask,glow,xy,focus,fade))
+    return tuple(plan)
 
 @lru_cache(maxsize=96)
 def menu_caption(text,font,width):
@@ -738,20 +790,10 @@ def draw_carousel(rows,index,frame,header,detail,hint,primary,error='',editing=F
     im=liquid_field(morph,colour,cue=cue,menu=True)
     _,a,b=fluid_colours(THEMES['active'],PROFILE['primary'],PROFILE['secondary'],colour%LIQ_COLOURS)
     d=ImageDraw.Draw(im)
-    for n,offset in sorted(wheel_offsets(len(rows),frame),key=lambda row:-abs(row[1])):
-        dist=abs(offset)
-        if dist>2.05: continue
-        _,label,value=rows[n]
-        angle=offset*.52
-        x=120+(math.cos(angle)-1)*103
-        y=120+math.sin(angle)*91
-        mask,glow=radial_text(label,value,round(offset*MENU_STEPS))
-        xy=(round(x-mask.width/2),round(y-mask.height/2))
-        focus=max(0.,1-dist)
-        fade=max(.12,1-dist*.43)
+    for n,dist,x,y,mask,glow,xy,focus,fade in wheel_layout(rows,frame):
         # Glow follows the physical centre, not the destination index, so
         # the old and new options naturally crossfade through the focus.
-        if focus>.15:
+        if glow is not None:
             glow_col=mix_colour((0,0,0),b,min(1,focus*(.86+abs(cue)*.04)))
             im.paste(glow_col,xy,glow)
         text_col=mix_colour((20,27,32),(241,255,251),fade)

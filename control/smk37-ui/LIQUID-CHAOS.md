@@ -67,7 +67,7 @@ git show FETCH_HEAD:control/smk37-ui/install-liquid-chaos.sh | bash -s -- rollba
 Only the display file is restored. No firmware flash or main merge.
 
 
-## Liquid Fast (scanlines removed)
+## Liquid Fast (scanlines removed; superseded by Liquid Smooth)
 
 - Removed the static scanline mask, moving display beam and the idle scan-beam
   event. Other Chaos animations remain. The saved scanline settings are retained
@@ -92,7 +92,7 @@ Install:
 
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
-git show FETCH_HEAD:control/smk37-ui/install-liquid-fast.sh | bash -s -- FETCH_HEAD
+git show ffcb9946e0d3c769ba8c7b242bcaa74e888210e7:control/smk37-ui/install-liquid-fast.sh | bash -s -- ffcb9946e0d3c769ba8c7b242bcaa74e888210e7
 ```
 
 Roll back to the exact previously installed display (separate backup from
@@ -101,4 +101,36 @@ the original Liquid installer):
 ```sh
 cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
 git show FETCH_HEAD:control/smk37-ui/install-liquid-fast.sh | bash -s -- rollback
+```
+
+## Liquid Smooth
+
+Reverses the visual motion of the radial wheel only: a positive encoder detent
+still advances the same logical item, but that item enters from above. BPM
+rotation, menu actions, and destination selection are unchanged.
+
+24 substeps per detent (previously eight), with continuous critically damped
+motion even when reversing or turning repeatedly. Text now scales the same
+cached glyphs rather than rerasterizing a different font size every frame.
+Cached layouts, edge fading, and short-list wrap blending avoid popping.
+The existing 40 Hz rendering ceiling and display service priorities remain.
+All Chaos idle animations except the previously removed scan beam remain,
+with the existing 30-second idle trigger when enabled and stopped.
+
+All 26 hardware-free tests passed. Full-sweep menu benchmark remains about
+1.3–1.4 ms mean per frame locally, with three times the position resolution.
+Real Pi 3 FPS and subjective direction still need hardware confirmation.
+
+Install:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-smooth.sh | bash -s -- FETCH_HEAD
+```
+
+Rollback:
+
+```sh
+cd ~/RaspiSync && git fetch origin development/liquid-chaos &&
+git show FETCH_HEAD:control/smk37-ui/install-liquid-smooth.sh | bash -s -- rollback
 ```

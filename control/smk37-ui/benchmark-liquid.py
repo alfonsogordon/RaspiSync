@@ -17,7 +17,7 @@ def measure(n,new,menu):
   t=time.perf_counter()
   if menu:
    kwargs=dict(morph=i%512,colour=i%192,cue=i%9) if new else {}
-   frame=i%(40 if new else 20)
+   frame=i%(5*n.get("MENU_STEPS",4))
    im=n['main_menu_image'](2,'black','black','','SMK37',(0,2,3,4,5),frame,**kwargs)
   else:
    kwargs=dict(morph=i%512,colour=i%192) if new else {}

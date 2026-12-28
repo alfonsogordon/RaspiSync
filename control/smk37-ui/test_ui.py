@@ -154,18 +154,19 @@ class TestDisplay(unittest.TestCase):
                 menu=namespace['encoder_menu']((True,options.index('off'),{'target':'off','keyboard':'SMK37','route':None},'',0))
                 self.assertEqual(menu.size,(240,240))
                 if name=='themed':
+                    steps=namespace['MENU_STEPS']
                     motion=namespace['MenuMotion']()
                     self.assertEqual(motion.frame('test',0,5,0),0)
                     self.assertEqual(motion.frame('test',4,5,1),0)
                     mid=motion.frame('test',4,5,1.05)
-                    self.assertNotIn(mid,(0,32))
-                    self.assertEqual(motion.frame('test',4,5,1.25),32)
-                    self.assertEqual(motion.frame('changed',1,3,2),8)
+                    self.assertNotIn(mid,(0,4*steps))
+                    self.assertEqual(motion.frame('test',4,5,1.4),4*steps)
+                    self.assertEqual(motion.frame('changed',1,3,2),steps)
                     self.assertEqual(namespace['main_menu_image'](options.index('black'),'black','black','', 'SMK37',encoder.visible_indices(connected),1).size,(240,240))
                     self.assertEqual(namespace['theme_menu_image']((0,False,(('Theme','Chaos'),('Eyes','On'),('Back',''))),'','#28e6ff',1).size,(240,240))
                     offsets=namespace['wheel_offsets']
-                    self.assertEqual(dict(offsets(5,0))[4],-1)
-                    self.assertEqual(dict(offsets(5,38))[0],.25)
+                    self.assertEqual(dict(offsets(5,0))[4],1)
+                    self.assertEqual(dict(offsets(5,5*steps-steps//4))[0],-.25)
                     self.assertEqual(len(dict(offsets(3,1))),3)
                     # Scan settings are now inert and fallback RGB565 is bit-exact.
                     pack=namespace['pack_pixels']
@@ -194,9 +195,33 @@ class TestDisplay(unittest.TestCase):
                     self.assertEqual(cue((1,-8,0),1),-8)
                     self.assertEqual(cue((1,5,1),2),0)
                     motion.reset()
-                    self.assertEqual(motion.frame('wrap',4,5,0),32)
-                    self.assertEqual(motion.frame('wrap',0,5,1,1),32)
-                    self.assertEqual(motion.frame('wrap',0,5,1.3,1),0)
+                    self.assertEqual(motion.frame('wrap',4,5,0),4*steps)
+                    self.assertEqual(motion.frame('wrap',0,5,1,1),4*steps)
+                    self.assertEqual(motion.frame('wrap',0,5,1.4,1),0)
+                    # Next item comes from above and current item moves down.
+                    self.assertLess(dict(offsets(5,0))[1],0)
+                    self.assertGreater(dict(offsets(5,steps//2))[0],0)
+                    # Retarget preserves exact position AND velocity.
+                    motion.reset()
+                    motion.frame('rapid',0,5,0)
+                    motion.frame('rapid',1,5,1,1)
+                    old=motion.sample(1.08)
+                    motion.frame('rapid',2,5,1.08,1)
+                    new=motion.sample(1.08)
+                    self.assertAlmostEqual(old[0],new[0])
+                    self.assertAlmostEqual(old[1],new[1])
+                    self.assertEqual(motion.frame('rapid',2,5,1.6,1),2*steps)
+                    # The smallest connected menu wraps without disappearing.
+                    rows=(('OFF','Off',''),('FX','Themes',''),('BACK','Back',''))
+                    plan=namespace['wheel_layout'](rows,steps//2)
+                    self.assertTrue(any(item[1]>1.4 for item in plan))
+                    self.assertGreater(len(plan),len(rows))
+                    # Original idle glitches remain distinct and have the same trigger.
+                    self.assertEqual(namespace['IDLE_AFTER'],30)
+                    face=namespace['face_art']
+                    self.assertNotEqual(face('normal',0,12,0).tobytes(),face('glitch',0,12,1).tobytes())
+                    for event in ('code','rain','scope','corrupt','split','tear','noise','evil','blink'):
+                        self.assertEqual(face(event,0,12,1).size,(240,240))
                     # Render every animation frame of a connected-device wheel,
                     # and all four palettes, including long setting names.
                     from PIL import ImageColor
@@ -210,13 +235,13 @@ class TestDisplay(unittest.TestCase):
                         self.assertEqual(namespace['render_crt'](128,'black',True,2,15,False,False,'SMK37','CUTOFF','black').size,(240,240))
                         self.assertEqual(namespace['render_idle'](128,'black',('normal',0,35,0),'SMK37','FX','black').size,(240,240))
 
-                        for frame in range(len(visible)*8):
+                        for frame in range(len(visible)*steps):
                             im=namespace['main_menu_image'](options.index('black'),'black','black','',
                                 'SMK37',encoder.visible_indices(connected),frame)
                             self.assertEqual(im.size,(240,240))
-                        for frame in range(12):
+                        for frame in range(steps*3):
                             im=namespace['theme_menu_image']((1,True,(('Theme','Chaos'),
-                                ('Scanline strength','3'),('Secondary colour','#24f6ed'))),'',a,frame)
+                                ('Glitch strength','3'),('Secondary colour','#24f6ed'))),'',a,frame)
                             self.assertEqual(im.size,(240,240))
 
 
